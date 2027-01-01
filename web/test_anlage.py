@@ -287,6 +287,20 @@ class Render(unittest.TestCase):
         config["lists"][1]["inserts"][0]["order"] = "songs"
         self.assertTrue(anlage.check(config))
 
+    def test_following_callers_start_with_different_songs(self):
+        items = [[f"hold-{song * 100 + part}"] for song, parts in ((10, 11), (11, 5), (12, 5), (13, 7)) for part in range(1, parts + 1)]
+        spots = [[f"spot-{n}"] for n in range(5)]
+        for order, many in (("songs", 4), ("shuffle", 28)):
+            config = copy.deepcopy(FULL)
+            config["lists"][0].update(order=order, first=False, items=items, inserts=[{"every": 1, "order": "shuffle", "items": spots}])
+            found = [v for k, v in anlage.mixes(config).items() if k.startswith(anlage.class_name(config["lists"][0]))]
+            self.assertEqual(len(found) % many, 0)
+            first = [anlage.song_of([m[0]]) if order == "songs" else m[0] for m in found]
+            for n in range(len(first)):  # auch ueber das Ende hinweg
+                self.assertEqual(len({first[(n + k) % len(first)] for k in range(many)}), many)
+            self.assertTrue(all(set(m) == {x for item in items + spots for x in item} for m in found))
+            self.assertIn(f"%{len(found)}+1", anlage.render_dialplan(config, 1))
+
     def test_old_mixes_stay_for_old_calls(self):
         old = {"warte-0123abcd-1": ["hold-7", "spot-alt"], "warte-0123abcd-2": ["boese\n"]}
         text = anlage.render_music(FULL, old)
