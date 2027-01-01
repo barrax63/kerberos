@@ -11,6 +11,7 @@ The phone system is Asterisk 20. In the web UI you build the call flows, record 
 - [Changing things](#changing-things)
 - [Troubleshooting](#troubleshooting)
 - [Uninstall](#uninstall)
+- [Security](SECURITY.md)
 - [License](#license)
 
 ## How it fits together
@@ -47,6 +48,8 @@ Reference for the configuration files and the security design: [config/README.md
 - Linux host in the same network as the FRITZ!Box, with Docker Engine and the Compose plugin. Runs on a Raspberry Pi 5
 - FRITZ!Box with a phone number for Asterisk. **Asterisk answers every call to this number**, so do not use one that other phones should ring for directly
 - Authenticator app for the second factor
+
+Made for lines in Germany: numbers without a country code count as German (+49). On a new installation the first house phone and two call flows have German names, which you can change in the web UI.
 
 ### 2. FRITZ!Box
 
@@ -155,6 +158,8 @@ sudo ufw allow from 192.168.178.1 to any port 10000:20000 proto udp comment 'ast
 
 The web UI needs no rule.
 
+Without a firewall on the host, port 5060 is reachable from your home network. Asterisk only takes calls from the address of the FRITZ!Box. Never make this port reachable from the internet.
+
 ### 7. Start
 
 ```bash
@@ -185,7 +190,7 @@ Take a [backup](#backup-and-restore) first. An update interrupts running calls f
 
 ```bash
 git pull
-# New or removed variables? No output means nothing to do.
+# New or removed variables? ">" is new, "<" is only in your .env, for example your choice from step 3.
 diff <(grep -oE '^[A-Z0-9_]+' .env | sort) <(grep -oE '^[A-Z0-9_]+' .env.example | sort)
 
 docker compose pull
@@ -220,7 +225,7 @@ Return to the current version with `git checkout main`.
 
 ## Backup and restore
 
-Back up `.env` and four volumes. `data` holds the announcements recorded in Kerberos. The backup contains passwords, phone numbers and voices, so keep it in a safe place.
+Back up `.env` and four volumes. `data` holds the announcements recorded in Kerberos. The backup contains passwords, phone numbers and voices, so keep it in a safe place. The certificate for the home network is not part of it, a new host creates its own.
 
 ```bash
 mkdir -p ~/asterisk-backup && chmod 700 ~/asterisk-backup
@@ -257,13 +262,13 @@ In Kerberos, under *Call lists* or directly from the call log. Changes apply fro
 
 ### Further users
 
-*Administration → User → +* creates an invitation link. It works once, for 48 hours. The person sets the password and the authenticator app, nobody else sees them.
+*Administration → Users and roles → +* creates an invitation link. It works once, for 48 hours. The person sets the password and the authenticator app, nobody else sees them.
 
 | Role | |
 | --- | --- |
-| Verwalter | everything |
-| Bedienung | calls, recordings and the lists |
-| Ansicht | calls only |
+| Administrator | everything |
+| Operator | calls, recordings and the lists |
+| Viewer | calls only |
 
 Inviting somebody again resets password and second factor. Role changes and removal end all sessions of that user at once.
 
@@ -275,7 +280,7 @@ The Asterisk container sends the e-mail, always encrypted. If that fails, it tri
 
 ### Lost password or authenticator
 
-Another administrator can invite you again under *Administration → User*. If you are the only one, remove your login on the server. After that a new setup link is in the log, all settings stay:
+Another administrator can invite you again under *Administration → Users and roles*. If you are the only one, remove your login on the server. After that a new setup link is in the log, all settings stay:
 
 ```bash
 docker compose exec -u asterisk:10001 asterisk python3 /usr/local/share/web-agent/benutzer.py remove <name>
@@ -305,7 +310,7 @@ If you only want Asterisk to answer more numbers and do not need to tell them ap
 
 In Kerberos under *Setup → Who gets what*. For the whitelist, the blacklist and everyone else you choose a call flow: straight through, waiting queue, hotline or voicemail. *Rule for one number* sets this separately for one phone number, all others follow the common rule.
 
-*Times* defines times of day such as "Nacht, 22:00 to 07:00", each with its own choice of flows. A time that passes midnight belongs to the day on which it starts. If two times overlap, the upper one counts. The time zone is `TZ` in `.env`.
+*Times* defines times of day such as "Night, 22:00 to 07:00", each with its own choice of flows. A time that passes midnight belongs to the day on which it starts. If two times overlap, the upper one counts. The time zone is `TZ` in `.env`.
 
 The **voicemail** plays an announcement and a tone, then records until the caller hangs up, presses # or is silent for 8 seconds. Messages are in the call log and under *Recordings*.
 
@@ -328,7 +333,7 @@ In Kerberos under *Setup*. Every flow is a list of building blocks. *New call fl
 Kerberos checks the flow while you edit it, for example that callers are told before they are recorded. Before a voicemail this notice must come after the last ringing. The maximum length of a flow does not end a conversation once somebody has picked up, and has its own blocks for what comes then.
 
 1. *Save as draft*. Nothing changes for callers yet.
-2. Choose the flow under [Wer erlebt was](#who-gets-what-and-when).
+2. Choose the flow under [Who gets what](#who-gets-what-and-when).
 3. *Publish* shows the differences and asks for a fresh TOTP code. The change applies from the next call on. This is not possible while a call is running.
 
 If Asterisk does not accept the new version, the previous one stays active. The last 50 versions are kept and can be brought back as a draft. *Backup* and *Import* save and load the whole configuration as a file. The file contains no passwords and no recordings, on another host they have to be added again.
@@ -413,4 +418,4 @@ Copyright (C) 2026 barrax63
 
 Kerberos is free software under the [GNU Affero General Public License](LICENSE), version 3 or later. It comes without any warranty. Anyone who runs a modified version for others has to offer them its source code, the link for this is in the sidebar (`SOURCE` in `web/static/app.js`).
 
-The image for the phone system contains [Asterisk](https://www.asterisk.org), which is licensed under the GPL version 2. The `Dockerfile` downloads its source code and changes two files, `main/file.c` and `apps/app_record.c`. Kerberos runs as a separate program next to it. Asterisk, FRITZ!Box and Cloudflare are trademarks of their owners, this project is not affiliated with them.
+The image for the phone system contains [Asterisk](https://www.asterisk.org), which is licensed under the GPL version 2. The `Dockerfile` downloads its source code and changes two files, `main/file.c` and `apps/app_record.c`. Kerberos runs as a separate program next to it. The ready-made image contains the compiled version. `docker compose exec asterisk asterisk -V` shows its number, the matching source code is at `https://downloads.asterisk.org/pub/telephony/asterisk/releases/asterisk-<version>.tar.gz`, and the changes are in the `Dockerfile` of the commit the image is tagged with. Asterisk, FRITZ!Box and Cloudflare are trademarks of their owners, this project is not affiliated with them.

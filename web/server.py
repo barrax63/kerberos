@@ -784,7 +784,7 @@ class Sessions:
         """Sekunden, bis der naechste Versuch erlaubt ist."""
         with self.lock:
             count, since = self.failed.get(self.group(client), (0, 0))
-            total, last = self.account.get(name, (0, 0.0))
+            total, last = self.account.get(name, (0, 0.0)) if name else (0, 0.0)
         until = 0.0
         if count >= LOCK_AFTER:
             until = since + min(LOCK_SECONDS * 2 ** min(count - LOCK_AFTER, 10), LOCK_MAX)
@@ -793,14 +793,17 @@ class Sessions:
         return max(0, math.ceil(until - time.time()))
 
     def record(self, client, success, name=""):
-        """name: das Konto, dem der Versuch galt, leer fuer alle unbekannten Namen zusammen."""
+        """name: das Konto, dem der Versuch galt. Unbekannte zaehlen genauso, sonst verriete die Sperre, wen es gibt."""
         now, group = time.time(), self.group(client)
         with self.lock:
             if success:
                 self.failed.pop(group, None)
                 self.account.pop(name, None)
             else:
-                self.account[name] = (self.account.get(name, (0, 0.0))[0] + 1, now)
+                if name:
+                    self.account[name] = (self.account.get(name, (0, 0.0))[0] + 1, now)
+                if len(self.account) > 5000:  # nur erfundene Namen vergessen
+                    self.account = {k: v for k, v in self.account.items() if not k.startswith("?")}
                 if len(self.failed) > 5000:
                     self.failed = {k: v for k, v in self.failed.items() if now - v[1] < LOCK_MAX}
                 count, since = self.failed.get(group, (0, 0))
@@ -815,11 +818,11 @@ class Sessions:
 class Password:
     """scrypt nach OWASP: N=2^14, r=8, p=5. Format ohne "$", damit die .env es vertraegt."""
     COST, BLOCK, PARALLEL = 2 ** 14, 8, 5
+    TURN = threading.Semaphore(2)  # fuer alle Konten zusammen: je Pruefung 16 MB und spuerbar Rechenzeit
 
     def __init__(self, stored):
         m = re.fullmatch(r"scrypt:(\d+):(\d+):(\d+):([\w-]+):([\w-]+)", stored)
         self.parts = (int(m[1]), int(m[2]), int(m[3]), self.decode(m[4]), self.decode(m[5])) if m else None
-        self.turn = threading.Semaphore(2)  # je Pruefung 16 MB und spuerbar Rechenzeit
 
     @staticmethod
     def decode(text):
@@ -836,7 +839,7 @@ class Password:
         return f"scrypt:{cls.COST}:{cls.BLOCK}:{cls.PARALLEL}:{encode(salt)}:{encode(cls.derive(password, cls.COST, cls.BLOCK, cls.PARALLEL, salt))}"
 
     def check(self, password):
-        with self.turn:
+        with self.TURN:
             return hmac.compare_digest(self.derive(password, *self.parts[:4]), self.parts[4])
 
 
@@ -1478,7 +1481,7 @@ class Handler(BaseHTTPRequestHandler):
         client = self.client()
         if BROKEN:
             return self.reply(503, login_page())
-        target = (SESSIONS.awaits_code(self.token("login")) or "") if second else user if user in ACCOUNTS else ""
+        target = (SESSIONS.awaits_code(self.token("login")) or "") if second else user if user in ACCOUNTS else "?" + user[:40]
         wait = SESSIONS.wait(client, target)
         if wait:
             self.try_audit("login-locked", False)

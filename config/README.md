@@ -73,7 +73,7 @@ Authentication, authorization and accounting follow OWASP ASVS / Cheat Sheets an
 | --- | --- |
 | Password | scrypt hash (N=2^14, r=8, p=5), at least 15 characters |
 | Second factor | TOTP, mandatory, asked for after the password, every code works once |
-| Guessing | 5 failures lock an address (IPv6: its /64) for one minute, doubling up to one hour. After 100 failures in a row on the account, attempts from anywhere are slowed down |
+| Guessing | 5 failures lock an address (IPv6: its /64) for one minute, doubling up to one hour. After 100 failures in a row on a name, attempts from anywhere are slowed down, whether the name exists or not |
 | Sessions | random 256 bit token, only its hash is kept, `__Host-` cookie. End after 1 hour without use or 24 hours, and on every restart. Background refreshes do not count as use |
 | Authorization | every address requires one right (`GET_RIGHTS`, `POST_RIGHTS` in `server.py`), unknown addresses are denied. Three roles bundle the rights. The web process itself has no write access |
 | Further users | invitation with a random token, only its hash is stored, valid once for 48 hours. Files: `kerberos/benutzer.json`, readable only for Asterisk and the web UI |
@@ -82,22 +82,11 @@ Authentication, authorization and accounting follow OWASP ASVS / Cheat Sheets an
 
 ## Recordings
 
-If your dialplan features MixMonitor recordings make sure to point them to `/opt/asterisk/recordings/`. There is a separate volume attached for it.
-
-You can copy all recordings to your local machine using the following command:
+They are in the volume `asterisk_recordings`, in the container under `/opt/asterisk/recordings`. Play and download them in the web UI, or copy all of them:
 
 ```bash
 docker compose cp asterisk:/opt/asterisk/recordings ./recordings
 ```
-
-You can also copy single recordings:
-
-```bash
-docker compose exec asterisk ls -lisah /opt/asterisk/recordings # list all recordings
-docker compose cp asterisk:/opt/asterisk/recordings/1767527404.1.wav ./recordings # copy 1767527404.1.wav
-```
-
-Alternatively, play and download them in the web UI.
 
 ## Verification
 
