@@ -12,6 +12,8 @@
 
 # Top-level documentation
 /README.md
+/SECURITY.md
+/docs/
 
 # Local environment files with secrets - never send these into the build context
 .env

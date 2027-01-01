@@ -4,6 +4,14 @@ A small phone system behind a FRITZ!Box. It sorts callers into whitelist, blackl
 
 The phone system is Asterisk 20. In the web UI you build the call flows, record announcements and maintain the lists, and see the call log, call details with a timeline, a live view and recordings. The interface speaks English and German. It follows the language of the browser, and a link at the bottom switches it.
 
+![A call in Kerberos: timeline with caller, announcements, music and the ringing phone](docs/call.png)
+
+| Call log | Call flow editor |
+| --- | --- |
+| ![List of calls with names, results and lists](docs/calls.png) | ![Blocks of a call flow: play, record, menu](docs/editor.png) |
+
+The pictures show made up people and numbers.
+
 - [How it fits together](#how-it-fits-together)
 - [New installation](#new-installation)
 - [Update](#update)
