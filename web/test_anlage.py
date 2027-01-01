@@ -9,6 +9,7 @@ import re
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 import unittest.mock
 
 import anlage
@@ -300,6 +301,14 @@ class Render(unittest.TestCase):
                 self.assertEqual(len({first[(n + k) % len(first)] for k in range(many)}), many)
             self.assertTrue(all(set(m) == {x for item in items + spots for x in item} for m in found))
             self.assertIn(f"%{len(found)}+1", anlage.render_dialplan(config, 1))
+
+    def test_spots_finish_music_does_not(self):
+        lengths = {"hold-1001": 30, "spot-a": 20, "hold-1002": 30, "hinweis-x": 10}
+        with mock.patch.object(anlage, "length", lambda name: lengths.get(name, 0)):
+            titles = list(lengths)  # Musik bis 30, Spot bis 50, Musik bis 80, Ansage bis 90, dann von vorn
+            for seconds, end in ((20, 20), (30, 30), (31, 50), (50, 50), (60, 60), (85, 90), (100, 100), (125, 140)):
+                self.assertEqual(anlage.ring_time(titles, seconds), end)
+            self.assertEqual(anlage.ring_time(["hold-1001", "fehlt"], 31), 31)
 
     def test_old_mixes_stay_for_old_calls(self):
         old = {"warte-0123abcd-1": ["hold-7", "spot-alt"], "warte-0123abcd-2": ["boese\n"]}

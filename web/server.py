@@ -175,14 +175,16 @@ def calls():
     phone = {p[1]: p[2] for p in (line.split(",") for line in lines) if len(p) == 3 and p[0] == "telefon"}
     for line in reversed(lines):
         part = line.split(",")
-        if len(part) not in (10, 11, 12) or not part[0].isdigit() or part[1] not in PATHS:
+        if len(part) not in (10, 11, 12, 13) or not part[0].isdigit() or part[1] not in PATHS:
             continue
         number = lambda v: int(v) if v.isdigit() else 0
         out.append({"start": int(part[0]), "path": part[1], "number": part[2], "seconds": number(part[3]),
                     "result": part[4], "talk": number(part[5]), "id": part[6],
                     "codecs": [codec(part[7]), codec(part[8])], "quality": [quality(part[9]), quality(phone.get(part[6], ""))],
                     "line": number(part[10]) if len(part) > 10 else 0,
-                    "flow": part[11] if len(part) == 12 else ""})
+                    "flow": part[11] if len(part) > 11 else "",
+                    # None: von frueher, da stand es noch nicht im Protokoll
+                    "voicemail": part[12] == "1" if len(part) > 12 else None})
         if len(out) == MAX_ROWS:
             break
     # Geschrieben wird beim Auflegen, sortiert nach Beginn
