@@ -33,7 +33,9 @@ import anlage
 import ansagen
 import benutzer
 import post
+import sprache
 from lists import LISTS, clean_name, load, normalize, render
+from sprache import tr
 
 CALLS = os.environ.get("CALLS_FILE", "/var/log/asterisk/calls.csv")
 EVENTS = os.environ.get("EVENTS_FILE", "/var/log/asterisk/cel-custom/cel.csv")
@@ -81,7 +83,7 @@ def agent(wait=8, **request):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(wait)
         s.connect(AGENT)
-        s.sendall(json.dumps(request).encode() + b"\n")
+        s.sendall(json.dumps({**request, "language": sprache.language()}).encode() + b"\n")
         with s.makefile("rb") as f:
             answer = json.loads(f.readline() or b"{}")
     if "result" not in answer:
@@ -119,7 +121,7 @@ def change_list(form):
     get = lambda k: str(form.get(k) or "")
     number = normalize(get("number"))
     if not number:
-        raise UserError("Das ist keine gültige Rufnummer. Beispiel: 0171 1234567")
+        raise UserError(tr("Das ist keine gültige Rufnummer. Beispiel: 0171 1234567"))
     with LOCK:
         data = load()
         for entries in data.values():
@@ -127,14 +129,14 @@ def change_list(form):
         if get("action") == "save":
             name, target, old = clean_name(get("name")), get("list"), normalize(get("old"))
             if not name:
-                raise UserError("Bitte einen Namen angeben.")
+                raise UserError(tr("Bitte einen Namen angeben."))
             if target not in LISTS:
-                raise UserError("Bitte eine Liste wählen.")
+                raise UserError(tr("Bitte eine Liste wählen."))
             for entries in data.values():
                 entries.pop(old, None)
             data[target][number] = name
         elif get("action") != "delete":
-            raise UserError("Unbekannte Aktion")
+            raise UserError(tr("Unbekannte Aktion"))
         agent(save=data)
 
 
@@ -303,13 +305,13 @@ def playlist(name):
 
 def texts():
     """{Ansage: [Name, Text]}"""
-    return {"beep": ["Signalton", ""], **{name: [str(v.get("label", name)), str(v.get("text", ""))] for name, v in ansagen.meta().items()}}
+    return {"beep": [tr("Signalton"), ""], **{name: [str(v.get("label", name)), str(v.get("text", ""))] for name, v in ansagen.meta().items()}}
 
 
 def sound_list():
     """Alle Ansagen, Spots und Musikstuecke fuer die Seite Ansagen."""
     known, meta, out = texts(), ansagen.meta(), []
-    configs = [(e["config"], note) for e, note in ((anlage.active(), ""), (anlage.draft(), " (Entwurf)")) if e]
+    configs = [(e["config"], note) for e, note in ((anlage.active(), ""), (anlage.draft(), tr(" (Entwurf)"))) if e]
     uses = {}
     for config, note in configs:
         for flow in config["flows"]:
@@ -317,10 +319,10 @@ def sound_list():
                 uses.setdefault(name, []).append(flow["name"] + note)
         for entry in config["lists"]:
             for name in anlage.list_sounds(entry):
-                uses.setdefault(name, []).append(f"Liste {entry['name']}{note}")
+                uses.setdefault(name, []).append(tr("Liste {0}", entry["name"]) + note)
     for name in anlage.available():
         kind, number = ansagen.kind(name), name.rpartition("-")[2]
-        label, text = known.get(name) or [f"Ohne Namen, Teil {number}" if kind == "musik" else name, ""]
+        label, text = known.get(name) or [tr("Ohne Namen") + f", Teil {number}" if kind == "musik" else name, ""]
         used = list(dict.fromkeys(uses.get(name, [])))
         used = [u for u in used if u.removesuffix(" (Entwurf)") == u or u.removesuffix(" (Entwurf)") not in used]
         out.append({"name": name, "label": label, "text": text, "kind": kind, "notice": bool(anlage.NOTICES.fullmatch(name)),
@@ -333,25 +335,25 @@ def change_sound(action, form, account):
     """Liefert den Namen der Ansage fuers Protokoll."""
     name, label, text = form.get("name"), clean_name(str(form.get("label") or "")), ansagen.clean_text(form.get("text") or "")
     if action != "delete" and not label:
-        raise UserError("Bitte einen Namen angeben.")
+        raise UserError(tr("Bitte einen Namen angeben."))
     if action == "add":
         if form.get("kind") not in {**ansagen.PREFIX, **ansagen.MUSIC}:
-            raise UserError("Bitte eine Art wählen.")
+            raise UserError(tr("Bitte eine Art wählen."))
         try:
             ansagen.samples(base64.b64decode(str(form.get("audio") or ""), validate=True))
         except (ValueError, EOFError, ansagen.wave.Error):
-            raise UserError("Die Aufnahme ist leer, zu lang oder unlesbar. Erlaubt sind höchstens zwei Minuten.") from None
+            raise UserError(tr("Die Aufnahme ist leer, zu lang oder unlesbar. Erlaubt sind höchstens zwei Minuten.")) from None
         if len(anlage.available()) >= ansagen.MAX_OWN:
-            raise UserError(f"Mehr als {ansagen.MAX_OWN} Ansagen gehen nicht. Bitte erst alte löschen.")
+            raise UserError(tr("Mehr als {0} Ansagen gehen nicht. Bitte erst alte löschen.", ansagen.MAX_OWN))
         return agent(wait=30, sound="add", kind=form["kind"], label=label, text=text, user=account.name, audio=form["audio"],
                      set=form["set"] if type(form.get("set")) is int else None)
     if not isinstance(name, str) or name not in anlage.available():
-        raise UserError("Diese Ansage gibt es nicht mehr.")
+        raise UserError(tr("Diese Ansage gibt es nicht mehr."))
     if action == "delete":
         if name == "beep":
-            raise UserError("Den Signalton braucht die Voicemail.")
+            raise UserError(tr("Den Signalton braucht die Voicemail."))
         if ansagen.in_use(name):
-            raise UserError("Diese Ansage wird noch benutzt. Bitte zuerst unter Einrichtung ersetzen und veröffentlichen.")
+            raise UserError(tr("Diese Ansage wird noch benutzt. Bitte zuerst unter Einrichtung ersetzen und veröffentlichen."))
         agent(sound="delete", name=name)
     else:
         agent(sound="edit", name=name, label=label, text=text)
@@ -441,7 +443,9 @@ def call_detail(call_id):
             finish = min(start + info[0], stop)
             kind = "spot" if name.startswith("spot-") else "musik" if re.match(r"(hold|song)-|music", name) else "ansage"
             number = name.rpartition("-")[2]
-            label, text = known.get(name) or [f"Musik {number}" if kind == "musik" else name, ""]
+            label, text = known.get(name) or [tr("Musik {0}", number) if kind == "musik" else name, ""]
+            if part := re.fullmatch(r"(.+), Teil (\d+)", label):  # so sind Lieder immer gespeichert
+                label = tr("{0}, Teil {1}", *part.groups())
             heard.append({"start": round(start, 2), "end": round(finish, 2), "kind": kind, "file": name, "label": label,
                           "text": text, "cut": finish < start + info[0] - 0.3 and not (live and finish >= end),
                           "levels": info[1][:max(1, math.ceil((finish - start) / STEP))]})
@@ -622,12 +626,12 @@ def known_passwords():
 def config_state():
     """Alles fuer die Seite Einrichtung."""
     current, draft, known = anlage.active(), anlage.draft(), texts()
-    label = lambda name: known[name][0] if name in known else "Ohne Namen, Teil 1" if ansagen.kind(name) == "musik" else name
+    label = lambda name: known[name][0] if name in known else tr("Ohne Namen") + ", Teil 1" if ansagen.kind(name) == "musik" else name
     view = lambda entry: entry and {**entry, "about": anlage.describe(entry["config"], label)}
     return {"active": view(current), "draft": view(draft), "problems": anlage.problems(draft["config"], known_passwords()) if draft else [],
             "sounds": [{k: s[k] for k in ("name", "label", "kind", "notice")} for s in sound_list() if s["kind"] in ("ansage", "spot", "musik")],
             "mail": post.view(),
-            "versions": [{k: v[k] for k in ("version", "time", "user", "note")} for v in anlage.versions()]}
+            "versions": [{**{k: v[k] for k in ("version", "time", "user")}, "note": tr(v["note"]) if v["note"] == "Grundeinrichtung" else v["note"]} for v in anlage.versions()]}
 
 
 CONFIG_ANSWERS = {
@@ -649,15 +653,15 @@ def change_config(action, form, account, confirm):
         number = form.get("version")
         old = anlage.read("versionen", f"{number}.json") if type(number) is int else None
         if not old:
-            raise UserError("Diese Version gibt es nicht mehr.")
-        request.update(config="draft", value=old["config"], note=f"Zurück auf Version {number}")
+            raise UserError(tr("Diese Version gibt es nicht mehr."))
+        request.update(config="draft", value=old["config"], note=tr("Zurück auf Version {0}", number))
     elif action == "draft":
         value, new = anlage.upgrade(form.get("value")), form.get("passwords") or {}
         bad = anlage.check(value)
         if bad:
             raise UserError(" ".join(bad[:3]))
         if not isinstance(new, dict) or not all(map(anlage.password_ok, new.values())):
-            raise UserError("Das Kennwort darf höchstens 128 Zeichen haben, keinen umgekehrten Schrägstrich und am Rand keine Leerzeichen.")
+            raise UserError(tr("Das Kennwort darf höchstens 128 Zeichen haben, keinen umgekehrten Schrägstrich und am Rand keine Leerzeichen."))
         request.update(value=value, note=note, passwords=new)
     elif action == "publish":
         draft = anlage.draft()
@@ -665,15 +669,15 @@ def change_config(action, form, account, confirm):
         if bad:
             raise UserError(" ".join(bad[:3]))
         if MONITOR.active_ids():
-            raise UserError(CONFIG_ANSWERS["busy"])
+            raise UserError(tr(CONFIG_ANSWERS["busy"]))
         confirm()
     answer = agent(wait=50, **request)
     if answer["state"] == "failed":
         names = ", ".join(answer.get("missing") or [])
-        raise NotApplied((f"Die Fritzbox hat die Anmeldung nicht angenommen: {names}. Bitte Adresse, Benutzername und Kennwort prüfen. " if names else
-                          "Asterisk hat die neue Einrichtung nicht übernommen. ") + ("Die vorige läuft weiter." if answer.get("restored") else "Auch die vorige ließ sich nicht wiederherstellen, bitte ins Container-Log sehen."))
+        raise NotApplied((tr("Die Fritzbox hat die Anmeldung nicht angenommen: {0}. Bitte Adresse, Benutzername und Kennwort prüfen. ", names) if names else
+                          tr("Asterisk hat die neue Einrichtung nicht übernommen. ")) + (tr("Die vorige läuft weiter.") if answer.get("restored") else tr("Auch die vorige ließ sich nicht wiederherstellen, bitte ins Container-Log sehen.")))
     if answer["state"] != "ok":
-        raise UserError(CONFIG_ANSWERS[answer["state"]])
+        raise UserError(tr(CONFIG_ANSWERS[answer["state"]]))
     return {"version": str(answer.get("version") or form.get("version") or "")}
 
 
@@ -874,6 +878,8 @@ def load_assets():
     for name, ctype in (("app.css", "text/css"), ("app.js", "text/javascript"), ("icon.svg", "image/svg+xml")):
         with open(os.path.join(STATIC, name), "rb") as f:
             ASSETS[name] = (f.read(), ctype + "; charset=utf-8")
+    texts = json.dumps(sprache.TEXTS["en"], ensure_ascii=False)
+    ASSETS["en.js"] = (f"window.KERBEROS_TEXTS = {texts};\n".encode(), "text/javascript; charset=utf-8")
     return hashlib.sha256(b"".join(a[0] for a in ASSETS.values())).hexdigest()[:12]
 
 
@@ -950,8 +956,9 @@ class Setup:
         with self.lock:
             if not self.told:
                 self.told = True
-                print(f"\n  Kerberos ist noch nicht eingerichtet. Diesen Link im Browser oeffnen, mit deiner Adresse davor:\n\n"
-                      f"    https://deine-adresse/first/{self.token}\n\n  Er funktioniert einmal.\n", file=sys.stderr, flush=True)
+                # Englisch wie die README: Welche Sprache jemand spricht, ist hier noch nicht bekannt
+                print(f"\n  Kerberos is not set up yet. Open this link in your browser, with your own address in front:\n\n"
+                      f"    https://your-address/first/{self.token}\n\n  It works once.\n", file=sys.stderr, flush=True)
 
     def fits(self, token):
         return self.open() and hmac.compare_digest(token.encode(), self.token.encode())
@@ -961,65 +968,71 @@ SETUP = Setup()
 
 
 def document(title, body, script=False):
-    tag = f'<script src="/static/app.js?v={VERSION}" defer></script>' if script else ""
+    files = (["en.js"] if sprache.language() == "en" else []) + ["app.js"]
+    tag = "".join(f'<script src="/static/{name}?v={VERSION}" defer></script>' for name in files) if script else ""
+    others = " · ".join(f'<a href="/language/{key}" lang="{key}">{name}</a>' for key, name in sprache.NAMES.items() if key != sprache.language())
+    body = body.replace("</main>", f'<p class="language">{others}</p></main>')  # app.js hat einen eigenen Umschalter
     return f"""<!DOCTYPE html>
-<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<html lang="{sprache.language()}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark"><title>{title}</title><link rel="icon" href="/static/icon.svg?v={VERSION}">
 <link rel="stylesheet" href="/static/app.css?v={VERSION}">{tag}</head>{body}</html>"""
 
 
 def login_page(error="", user="", code=False):
     if BROKEN:
-        error = "Der Zugang in der .env ist unvollständig. Was fehlt, steht im Container-Log."
+        error = tr("Der Zugang in der .env ist unvollständig. Was fehlt, steht im Container-Log.")
     e = lambda v: html.escape(v, quote=True)
     note = f'<p class="login-error" role="alert">{e(error)}</p>' if error else ""
     focus_user, focus_password = ("", " autofocus") if user else (" autofocus", "")
     if code:
         fields = """<label>TOTP-Code<input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required autofocus></label>
-<button class="primary">Bestätigen</button><a href="/login?neu">Zurück zur Anmeldung</a>"""
+<button class="primary">%s</button><a href="/login?neu">%s</a>""" % (tr("Bestätigen"), tr("Zurück zur Anmeldung"))
     else:
-        fields = f"""<label>Benutzername<input name="user" autocomplete="username" autocapitalize="none" spellcheck="false" required value="{e(user)}"{focus_user}></label>
-<label>Passwort<input name="password" type="password" autocomplete="current-password" required{focus_password}></label>
-<button class="primary">Anmelden</button>"""
-    return document("Anmelden · Kerberos", f"""<body class="login"><main>
+        fields = f"""<label>{tr("Benutzername")}<input name="user" autocomplete="username" autocapitalize="none" spellcheck="false" required value="{e(user)}"{focus_user}></label>
+<label>{tr("Passwort")}<input name="password" type="password" autocomplete="current-password" required{focus_password}></label>
+<button class="primary">{tr("Anmelden")}</button>"""
+    return document(tr("Anmelden") + " · Kerberos", f"""<body class="login"><main>
 <img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72"><h1>Kerberos</h1>{note}
 <form method="post" action="/login">{fields}</form></main></body>""")
 
 
 def welcome_page():
-    return document("Kerberos einrichten", f"""<body class="login invite"><main><img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72">
-<h1>Kerberos ist noch nicht eingerichtet</h1><p>Der Link zur Einrichtung steht im Log des Containers. So findest du ihn auf deinem Server:</p>
-<p class="secret">docker compose logs web | grep adresse/first | tail -1</p><p>Setze die Adresse dieser Seite davor und öffne ihn hier im Browser.</p></main></body>""")
+    return document(tr("Kerberos einrichten"), f"""<body class="login invite"><main><img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72">
+<h1>{tr("Kerberos ist noch nicht eingerichtet")}</h1><p>{tr("Der Link zur Einrichtung steht im Log des Containers. So findest du ihn auf deinem Server:")}</p>
+<p class="secret">docker compose logs web | grep address/first | tail -1</p><p>{tr("Setze die Adresse dieser Seite davor und öffne ihn hier im Browser.")}</p></main></body>""")
 
 
 def invite_page(token, name="", secret="", error="", status="", first=False):
     e = lambda v: html.escape(v, quote=True)
     note = f'<p class="login-error" role="alert">{e(error)}</p>' if error else ""
     if not name:
-        return document("Einladung · Kerberos", f"""<body class="login"><main><img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72">
-<h1>{"Zugang eingerichtet" if status else "Einladung ungültig"}</h1><p>{e(status) or "Sie ist abgelaufen oder wurde schon benutzt. Bitte lass dir eine neue schicken."}</p>
-<p><a href="/login">Zur Anmeldung</a></p></main></body>""")
+        return document(tr("Einladung") + " · Kerberos", f"""<body class="login"><main><img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72">
+<h1>{tr("Zugang eingerichtet") if status else tr("Einladung ungültig")}</h1><p>{e(status) or tr("Sie ist abgelaufen oder wurde schon benutzt. Bitte lass dir eine neue schicken.")}</p>
+<p><a href="/login">{tr("Zur Anmeldung")}</a></p></main></body>""")
     link = f"otpauth://totp/Kerberos{'' if first else ':' + quote(name)}?secret={secret}&issuer=Kerberos"
     shown = " ".join(secret[i:i + 4] for i in range(0, len(secret), 4))
-    who = f"""<label>Benutzername<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="2" maxlength="32" required value="{e(name.strip())}" autofocus></label>""" if first else \
+    who = f"""<label>{tr("Benutzername")}<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="2" maxlength="32" required value="{e(name.strip())}" autofocus></label>""" if first else \
         f"""<input type="hidden" name="username" autocomplete="username" value="{e(name)}">"""
-    return document("Einladung · Kerberos", f"""<body class="login invite"><main><img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72">
-<h1>{"Kerberos einrichten" if first else "Willkommen, " + e(name)}</h1>{note}<form method="post" action="/{"first" if first else "invite"}/{e(token)}">
-<p>1. Lege {"einen Benutzernamen und " if first else ""}ein Passwort mit mindestens {MIN_PASSWORD} Zeichen fest. Gut sind mehrere zufällige Wörter.</p>
+    task = tr("1. Lege einen Benutzernamen und ein Passwort mit mindestens {0} Zeichen fest. Gut sind mehrere zufällige Wörter.", MIN_PASSWORD) if first else \
+        tr("1. Lege ein Passwort mit mindestens {0} Zeichen fest. Gut sind mehrere zufällige Wörter.", MIN_PASSWORD)
+    app = tr("2. Füge Kerberos zu deiner Authenticator-App hinzu: am Handy {0}, sonst diesen Schlüssel von Hand eingeben (zeitbasiert, 6 Stellen):", f'<a href="{e(link)}">{tr("hier tippen")}</a>')
+    return document(tr("Einladung") + " · Kerberos", f"""<body class="login invite"><main><img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72">
+<h1>{tr("Kerberos einrichten") if first else tr("Willkommen, {0}", e(name))}</h1>{note}<form method="post" action="/{"first" if first else "invite"}/{e(token)}">
+<p>{task}</p>
 {who}
-<label>Passwort<input name="password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" maxlength="200" required{"" if first else " autofocus"}></label>
-<label>Passwort wiederholen<input name="again" type="password" autocomplete="new-password" maxlength="200" required></label>
-<p>2. Füge Kerberos zu deiner Authenticator-App hinzu: am Handy <a href="{e(link)}">hier tippen</a>, sonst diesen Schlüssel von Hand eingeben (zeitbasiert, 6 Stellen):</p>
+<label>{tr("Passwort")}<input name="password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" maxlength="200" required{"" if first else " autofocus"}></label>
+<label>{tr("Passwort wiederholen")}<input name="again" type="password" autocomplete="new-password" maxlength="200" required></label>
+<p>{app}</p>
 <p class="secret">{e(shown)}</p>
-<label>TOTP-Code aus der App<input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{{6,7}}" maxlength="7" required></label>
-<button class="primary">Zugang einrichten</button></form></main></body>""")
+<label>{tr("TOTP-Code aus der App")}<input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{{6,7}}" maxlength="7" required></label>
+<button class="primary">{tr("Zugang einrichten")}</button></form></main></body>""")
 
 
 def user_list():
     now = time.time()
-    others = [{"name": name, "role": e["role"], "state": "aktiv" if e["password"] else "eingeladen" if e["until"] > now else "abgelaufen", "until": e["until"], "fixed": False}
+    others = [{"name": name, "role": e["role"], "state": "active" if e["password"] else "invited" if e["until"] > now else "expired", "until": e["until"], "fixed": False}
               for name, e in sorted(benutzer.load().items(), key=lambda item: item[0].casefold())]
-    return {"users": [*([{"name": OWNER.name, "role": "verwalter", "state": "aktiv", "until": 0, "fixed": True}] if OWNER else []), *others], "roles": benutzer.ROLES}
+    return {"users": [*([{"name": OWNER.name, "role": "verwalter", "state": "active", "until": 0, "fixed": True}] if OWNER else []), *others], "roles": {role: tr(name) for role, name in benutzer.ROLES.items()}}
 
 
 def change_user(action, form, account, confirm):
@@ -1027,18 +1040,18 @@ def change_user(action, form, account, confirm):
     name, role = str(form.get("name") or "").strip(), form.get("role")
     known = benutzer.load()
     if action != "remove" and role not in benutzer.ROLES:
-        raise UserError("Bitte eine Rolle wählen.")
+        raise UserError(tr("Bitte eine Rolle wählen."))
     if OWNER and name.casefold() == OWNER.name.casefold():
-        raise UserError("Dieser Benutzer steht in der .env und lässt sich hier nicht ändern.")
+        raise UserError(tr("Dieser Benutzer steht in der .env und lässt sich hier nicht ändern."))
     if action == "invite":
         if not benutzer.name_ok(name):
-            raise UserError("Der Benutzername darf nur aus 2 bis 32 Buchstaben, Ziffern, Punkt, Binde- und Unterstrich bestehen.")
+            raise UserError(tr("Der Benutzername darf nur aus 2 bis 32 Buchstaben, Ziffern, Punkt, Binde- und Unterstrich bestehen."))
         if name not in known and (len(known) >= benutzer.MAX_USERS or name.casefold() in map(str.casefold, known)):
-            raise UserError("Diesen Benutzer gibt es schon, oder es sind zu viele.")
+            raise UserError(tr("Diesen Benutzer gibt es schon, oder es sind zu viele."))
     elif name not in known:
-        raise UserError("Diesen Benutzer gibt es nicht mehr.")
+        raise UserError(tr("Diesen Benutzer gibt es nicht mehr."))
     if name == account.name:
-        raise UserError("Den eigenen Zugang kann nur ein anderer Verwalter ändern.")
+        raise UserError(tr("Den eigenen Zugang kann nur ein anderer Verwalter ändern."))
     confirm()
     token = secrets.token_urlsafe(32) if action == "invite" else ""
     if action == "invite":
@@ -1050,14 +1063,14 @@ def change_user(action, form, account, confirm):
 
 
 def missing_page():
-    return document("Nicht gefunden · Kerberos", f"""<body class="login"><main>
-<img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72"><h1>Diese Seite gibt es nicht</h1>
-<p><a href="/">Zur Übersicht</a></p></main></body>""")
+    return document(tr("Nicht gefunden") + " · Kerberos", f"""<body class="login"><main>
+<img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72"><h1>{tr("Diese Seite gibt es nicht")}</h1>
+<p><a href="/">{tr("Zur Übersicht")}</a></p></main></body>""")
 
 
 def app_page():
-    return document("Kerberos", """<body><div id="app"></div>
-<noscript><p class="empty">Für die Oberfläche muss JavaScript eingeschaltet sein.</p></noscript></body>""", script=True)
+    return document("Kerberos", f"""<body><div id="app"></div>
+<noscript><p class="empty">{tr("Für die Oberfläche muss JavaScript eingeschaltet sein.")}</p></noscript></body>""", script=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1123,7 +1136,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         except OSError as err:
             print(f"web-ui: Protokoll nicht geschrieben, Zugriff verweigert: {err}", file=sys.stderr, flush=True)
-            self.reply(503, "Gerade nicht möglich, siehe Container-Log")
+            self.reply(503, tr("Gerade nicht möglich, siehe Container-Log"))
             return False
 
     def try_audit(self, event, success=True, **more):
@@ -1140,15 +1153,15 @@ class Handler(BaseHTTPRequestHandler):
         """Frischer TOTP-Code fuer heikle Aenderungen, mit denselben Sperren wie bei der Anmeldung."""
         client = self.client()
         if SESSIONS.wait(client, account.name):
-            raise UserError("Zu viele falsche Codes. Bitte später noch einmal.")
+            raise UserError(tr("Zu viele falsche Codes. Bitte später noch einmal."))
         step = account.second.step(re.sub(r"\s", "", str(code or "")))
         if step is None:
             SESSIONS.record(client, False, account.name)
             self.try_audit("code", False)
             time.sleep(0.5)
-            raise UserError("Der Code ist falsch oder abgelaufen.")
+            raise UserError(tr("Der Code ist falsch oder abgelaufen."))
         if not account.second.use(step):
-            raise UserError("Dieser Code wurde schon benutzt. Bitte den nächsten abwarten.")
+            raise UserError(tr("Dieser Code wurde schon benutzt. Bitte den nächsten abwarten."))
         SESSIONS.record(client, True, account.name)
 
     def token(self, name="session"):
@@ -1162,11 +1175,11 @@ class Handler(BaseHTTPRequestHandler):
         """Mithoeren: haengt sich an die wachsende Aufnahme, bis der Anruf endet."""
         path = live_recording(call_id)
         if not path:
-            return self.reply(404, "Dieser Anruf wird nicht aufgezeichnet")
+            return self.reply(404, tr("Dieser Anruf wird nicht aufgezeichnet"))
         with open(path, "rb", buffering=0) as f:
             head = f.read(44) or b""
             if head[:4] != b"RIFF":
-                return self.reply(404, "Noch kein Ton vorhanden")
+                return self.reply(404, tr("Noch kein Ton vorhanden"))
             if not self.audit_or_refuse("live-listen", call=call_id):
                 return
             rate = int.from_bytes(head[24:28], "little")
@@ -1203,20 +1216,30 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def choose_language(self):
+        chosen = self.token("language")
+        sprache.use(chosen if chosen in sprache.NAMES else sprache.wanted(self.headers.get("Accept-Language", "")))
+
     def do_GET(self):
+        self.choose_language()
         path, _, query = self.path.partition("?")
+        if path.startswith("/language/") and path[len("/language/"):] in sprache.NAMES:
+            # Zurueck auf die Seite mit dem Link, aber nie zu einer fremden
+            came = urlsplit(self.headers.get("Referer", ""))
+            back = came.path if came.netloc == self.headers.get("Host") and re.fullmatch(r"/[\w./-]*", came.path) and not came.path.startswith("//") else "/"
+            return self.reply(302, Location=back, Set_Cookie=self.cookie(path[len("/language/"):], 365 * 86400, "language"))
         if path == "/health":
             return self.reply(200, "ok", "text/plain")
         if path.startswith("/static/"):
             asset = ASSETS.get(path[len("/static/"):])
             if not asset:
-                return self.reply(404, "Nicht gefunden")
+                return self.reply(404, tr("Nicht gefunden"))
             return self.reply(200, *asset, Cache_Control="public, max-age=31536000, immutable")
         if SETUP.open():
             if path.startswith("/first/") and SETUP.fits(path[len("/first/"):]):
                 return self.reply(200, invite_page(SETUP.token, " ", SETUP.secret, first=True))
             if path.startswith("/api/"):
-                return self.json(401, {"error": "Bitte neu anmelden"})
+                return self.json(401, {"error": tr("Bitte neu anmelden")})
             SETUP.tell()
             return self.reply(200 if path in ("/", "/login") else 404, welcome_page())
         if path.startswith("/first/"):
@@ -1235,13 +1258,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, login_page(code=bool(SESSIONS.awaits_code(self.token("login")))))
         if not signed_in:
             if path.startswith("/api/") or path.startswith("/recordings/file/"):
-                return self.json(401, {"error": "Bitte neu anmelden"})
+                return self.json(401, {"error": tr("Bitte neu anmelden")})
             return self.reply(302, Location="/login")
         # Die Seiten selbst sind leer, geschuetzt sind die Daten. Ohne Eintrag gilt eine Adresse als verboten.
         if path.startswith("/api/") or path in ("/lists/listen.conf",) or path.startswith("/recordings/file/"):
             right = next((r for start, r in GET_RIGHTS if path == start or start.endswith("/") and path.startswith(start)), "")
             if not signed_in.may(right):
-                return self.json(403, {"error": "Dafür fehlt dir die Berechtigung."}) if right else self.json(404, {"error": "Nicht gefunden"})
+                return self.json(403, {"error": tr("Dafür fehlt dir die Berechtigung.")}) if right else self.json(404, {"error": tr("Nicht gefunden")})
         if path in ("/", "/calls/", "/lists/", "/admin/", "/live/", "/recordings/", "/setup/", "/sounds/") or re.fullmatch(r"/calls/[\w.-]+", path):
             self.reply(200, app_page())
         elif path in ("/calls", "/lists", "/recordings", "/admin", "/live", "/setup", "/sounds"):
@@ -1256,11 +1279,11 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200, {"sounds": sound_list()})
         elif path.startswith("/api/sounds/file/"):
             name = path[len("/api/sounds/file/"):]
-            self.reply(200, sound_wav(name), "audio/wav") if name in anlage.available() else self.json(404, {"error": "Nicht gefunden"})
+            self.reply(200, sound_wav(name), "audio/wav") if name in anlage.available() else self.json(404, {"error": tr("Nicht gefunden")})
         elif path == "/api/config/export":
             current = anlage.active()
             if not current:
-                return self.json(404, {"error": "Es gibt noch keine Einrichtung."})
+                return self.json(404, {"error": tr("Es gibt noch keine Einrichtung.")})
             if self.audit_or_refuse("config-export", version=str(current["version"])):
                 self.reply(200, anlage.dump(current["config"]), "application/json; charset=utf-8",
                            Content_Disposition=f'attachment; filename="kerberos-version-{current["version"]}.json"')
@@ -1275,7 +1298,7 @@ class Handler(BaseHTTPRequestHandler):
             self.listen(path[len("/api/live/audio/"):])
         elif path.startswith("/api/calls/"):
             detail = call_detail(path[len("/api/calls/"):])
-            self.json(200, detail) if detail else self.json(404, {"error": "Diesen Anruf gibt es nicht mehr."})
+            self.json(200, detail) if detail else self.json(404, {"error": tr("Diesen Anruf gibt es nicht mehr.")})
         elif path == "/lists/listen.conf":
             if not self.audit_or_refuse("lists-export"):
                 return
@@ -1284,7 +1307,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/recordings/file/"):
             name = unquote(path[len("/recordings/file/"):])
             if not any(r["file"] == name for r in recordings()):
-                return self.reply(404, "Nicht gefunden")
+                return self.reply(404, tr("Nicht gefunden"))
             # Nicht jedes Vorspulen einzeln
             if self.headers.get("Range", "bytes=0-").startswith("bytes=0-") and not self.audit_or_refuse("recording-open", file=name):
                 return
@@ -1294,6 +1317,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, missing_page())
 
     def do_POST(self):
+        self.choose_language()
         try:
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
@@ -1302,13 +1326,13 @@ class Handler(BaseHTTPRequestHandler):
         sender = self.signed_in() if self.path in BIG_BODIES else None
         if not 0 <= length <= (BIG_BODIES[self.path] if sender and sender.may(POST_RIGHTS[self.path]) else MAX_BODY):
             self.close_connection = True
-            return self.reply(413, "Anfrage ungültig")
+            return self.reply(413, tr("Anfrage ungültig"))
         body = self.rfile.read(length).decode("utf-8", "replace")
         if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
-            return self.reply(403, "Anfrage von einer fremden Seite")
+            return self.reply(403, tr("Anfrage von einer fremden Seite"))
         origin = self.headers.get("Origin")
         if origin is not None and urlsplit(origin).netloc != self.headers.get("Host"):
-            return self.reply(403, "Anfrage von einer fremden Seite")
+            return self.reply(403, tr("Anfrage von einer fremden Seite"))
         if self.path.startswith("/first/"):
             return self.first(self.path[len("/first/"):], parse_qs(body))
         if self.path == "/login":
@@ -1317,20 +1341,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.join(self.path[len("/invite/"):], parse_qs(body))
         account = self.signed_in()
         if not account:
-            return self.json(401, {"error": "Bitte neu anmelden"})
+            return self.json(401, {"error": tr("Bitte neu anmelden")})
         # Eigene Kopfzeile: fremde Seiten koennen sie nicht mitschicken
         if self.headers.get("X-Requested-With") != "web-ui":
-            return self.json(403, {"error": "Anfrage abgelehnt"})
+            return self.json(403, {"error": tr("Anfrage abgelehnt")})
         if self.path not in POST_RIGHTS:
-            return self.json(404, {"error": "Nicht gefunden"})
+            return self.json(404, {"error": tr("Nicht gefunden")})
         if not account.may(POST_RIGHTS[self.path]):
-            return self.json(403, {"error": "Dafür fehlt dir die Berechtigung."})
+            return self.json(403, {"error": tr("Dafür fehlt dir die Berechtigung.")})
         try:
             form = json.loads(body or "{}")
             if not isinstance(form, dict):
                 raise ValueError
         except (ValueError, RecursionError):
-            return self.json(400, {"error": "Anfrage ungültig"})
+            return self.json(400, {"error": tr("Anfrage ungültig")})
         try:
             if self.path in ("/api/logout", "/api/logout-all"):
                 everywhere = self.path == "/api/logout-all"
@@ -1344,7 +1368,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/recordings/delete":
                 name = form.get("file")
                 if not any(r["file"] == name for r in recordings()):
-                    raise UserError("Die Aufnahme gibt es nicht mehr.")
+                    raise UserError(tr("Die Aufnahme gibt es nicht mehr."))
                 self.audit("recording-delete", file=name)  # erst protokollieren, dann loeschen
                 agent(delete=name)
             elif self.path.startswith("/api/sounds/"):
@@ -1361,12 +1385,13 @@ class Handler(BaseHTTPRequestHandler):
                 value = {**post.EMPTY, **{k: v for k, v in (form.get("value") or {}).items() if k in post.EMPTY}} if isinstance(form.get("value") or {}, dict) else {}
                 host = self.headers.get("Host", "")
                 value["link"] = f"https://{host}" if re.fullmatch(r"[A-Za-z0-9.-]+(:\d+)?", host) else ""
+                value["language"] = sprache.language()  # die Mails kommen in der Sprache, in der sie eingestellt wurden
                 bad = post.check(value)
                 if bad:
                     raise UserError(" ".join(bad))
                 secret = str(form.get("password") or "")
                 if value["on"] and not secret and (not post.has_password() or value["host"] != post.settings()["host"]):
-                    raise UserError("Bitte das Kennwort des Postfachs eintragen.")
+                    raise UserError(tr("Bitte das Kennwort des Postfachs eintragen."))
                 self.confirm_code(account, form.get("code"))
                 agent(wait=60, mail="save", value=value, password=secret)
                 self.try_audit("mail-save")
@@ -1393,15 +1418,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(400, {"error": str(err)})
         except OSError as err:
             print(f"web-ui: Speichern fehlgeschlagen: {err}", file=sys.stderr, flush=True)
-            return self.json(500, {"error": "Speichern fehlgeschlagen, siehe Container-Log."})
+            return self.json(500, {"error": tr("Speichern fehlgeschlagen, siehe Container-Log.")})
         self.json(200, state(account))
 
     @staticmethod
     def credentials_problem(client, secret, password, again, code):
-        error = password_problem(password) or ("Die Passwörter sind verschieden." if password != again else "")
+        error = password_problem(password) or (tr("Die Passwörter sind verschieden.") if password != again else "")
         if not error and Totp(secret).step(re.sub(r"\s", "", code)) is None:
             SESSIONS.record(client, False)
-            error = "Der TOTP-Code stimmt nicht. Ist der Schlüssel in der App eingetragen und die Uhr des Handys richtig?"
+            error = tr("Der TOTP-Code stimmt nicht. Ist der Schlüssel in der App eingetragen und die Uhr des Handys richtig?")
         return error
 
     def first(self, token, form):
@@ -1412,8 +1437,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, missing_page())
         page = lambda status, error: self.reply(status, invite_page(SETUP.token, name or " ", SETUP.secret, error, first=True))
         if SESSIONS.wait(client):
-            return page(429, "Zu viele Versuche. Bitte eine Minute warten.")
-        error = "" if benutzer.name_ok(name) else "Der Benutzername darf nur aus 2 bis 32 Buchstaben, Ziffern, Punkt, Binde- und Unterstrich bestehen."
+            return page(429, tr("Zu viele Versuche. Bitte eine Minute warten."))
+        error = "" if benutzer.name_ok(name) else tr("Der Benutzername darf nur aus 2 bis 32 Buchstaben, Ziffern, Punkt, Binde- und Unterstrich bestehen.")
         error = error or self.credentials_problem(client, SETUP.secret, password, again, code)
         if error:
             return page(400, error)
@@ -1421,10 +1446,10 @@ class Handler(BaseHTTPRequestHandler):
             agent(users="first", name=name, totp=SETUP.secret, password=Password.create(password))
         except OSError as err:
             print(f"web-ui: Einrichtung nicht gespeichert: {err}", file=sys.stderr, flush=True)
-            return page(500, "Speichern fehlgeschlagen. Läuft der Asterisk-Container schon?")
+            return page(500, tr("Speichern fehlgeschlagen. Läuft der Asterisk-Container schon?"))
         SETUP.renew()  # Link und Schluessel gelten kein zweites Mal
         self.try_audit("user-first", target=name)
-        self.reply(200, invite_page("", status="Du kannst dich jetzt anmelden. Nimm dafür den nächsten Code aus der App."))
+        self.reply(200, invite_page("", status=tr("Du kannst dich jetzt anmelden. Nimm dafür den nächsten Code aus der App.")))
 
     def join(self, token, form):
         """Eingeladener Benutzer legt Passwort und zweiten Faktor fest."""
@@ -1435,7 +1460,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, invite_page(token))
         secret = benutzer.load()[name]["totp"]
         if SESSIONS.wait(client):
-            return self.reply(429, invite_page(token, name, secret, "Zu viele Versuche. Bitte eine Minute warten."))
+            return self.reply(429, invite_page(token, name, secret, tr("Zu viele Versuche. Bitte eine Minute warten.")))
         error = self.credentials_problem(client, secret, password, again, code)
         if error:
             return self.reply(400, invite_page(token, name, secret, error))
@@ -1443,9 +1468,9 @@ class Handler(BaseHTTPRequestHandler):
             agent(users="join", token=token_hash, password=Password.create(password))
         except OSError as err:
             print(f"web-ui: Einladung nicht angenommen: {err}", file=sys.stderr, flush=True)
-            return self.reply(500, invite_page(token, name, secret, "Speichern fehlgeschlagen, bitte noch einmal versuchen."))
+            return self.reply(500, invite_page(token, name, secret, tr("Speichern fehlgeschlagen, bitte noch einmal versuchen.")))
         self.try_audit("user-join", target=name)
-        self.reply(200, invite_page(token, status="Du kannst dich jetzt anmelden. Nimm dafür den nächsten Code aus der App."))
+        self.reply(200, invite_page(token, status=tr("Du kannst dich jetzt anmelden. Nimm dafür den nächsten Code aus der App.")))
 
     def login(self, form):
         user, password, code = (form.get(k, [""])[0] for k in ("user", "password", "code"))
@@ -1457,7 +1482,7 @@ class Handler(BaseHTTPRequestHandler):
         wait = SESSIONS.wait(client, target)
         if wait:
             self.try_audit("login-locked", False)
-            return self.reply(429, login_page(f"Zu viele Versuche. Bitte {math.ceil(wait / 60)} Minuten warten." if wait > 60 else "Zu viele Versuche. Bitte eine Minute warten.", user, second), Retry_After=str(wait))
+            return self.reply(429, login_page(tr("Zu viele Versuche. Bitte {0} Minuten warten.", math.ceil(wait / 60)) if wait > 60 else tr("Zu viele Versuche. Bitte eine Minute warten."), user, second), Retry_After=str(wait))
         if second:
             return self.confirm(client, re.sub(r"\s", "", code))
         # Immer beides pruefen, damit die Antwortzeit nicht verraet, was falsch war
@@ -1467,7 +1492,7 @@ class Handler(BaseHTTPRequestHandler):
             SESSIONS.record(client, False, target)
             self.try_audit("login-password", False)
             time.sleep(0.5)
-            return self.reply(401, login_page("Die Anmeldedaten sind falsch.", user))
+            return self.reply(401, login_page(tr("Die Anmeldedaten sind falsch."), user))
         # Fehlversuche bleiben gezaehlt, erst der richtige Code setzt sie zurueck
         self.try_audit("login-password")
         self.reply(303, Location="/login", Set_Cookie=self.cookie(SESSIONS.await_code(user), CODE_SECONDS, "login"))
@@ -1477,14 +1502,14 @@ class Handler(BaseHTTPRequestHandler):
         token = self.token("login")
         account = ACCOUNTS.get(SESSIONS.awaits_code(token, attempt=True))
         if not account:
-            return self.reply(401, login_page("Bitte noch einmal von vorn anmelden."), Set_Cookie=self.cookie("", 0, "login"))
+            return self.reply(401, login_page(tr("Bitte noch einmal von vorn anmelden.")), Set_Cookie=self.cookie("", 0, "login"))
         step = account.second.step(code)
         if step is None or not account.second.use(step):
             SESSIONS.record(client, False, account.name)
             self.try_audit("login-totp", False, target=account.name)
             time.sleep(0.5)
             again = bool(SESSIONS.awaits_code(token))
-            return self.reply(401, login_page("Der Code ist falsch oder abgelaufen." if again else "Zu viele falsche Codes. Bitte noch einmal von vorn anmelden.", code=again))
+            return self.reply(401, login_page(tr("Der Code ist falsch oder abgelaufen.") if again else tr("Zu viele falsche Codes. Bitte noch einmal von vorn anmelden."), code=again))
         SESSIONS.drop_pending(token)
         SESSIONS.drop(self.token())  # eine alte Sitzung dieses Browsers endet hier
         SESSIONS.record(client, True, account.name)
@@ -1507,11 +1532,11 @@ def password_problem(password):
     """Warum ein Passwort nicht taugt, sonst leer."""
     lowered = password.lower()
     if len(password) < MIN_PASSWORD:
-        return f"Zu kurz, bitte mindestens {MIN_PASSWORD} Zeichen. Gut sind mehrere zufällige Wörter."
+        return tr("Zu kurz, bitte mindestens {0} Zeichen. Gut sind mehrere zufällige Wörter.", MIN_PASSWORD)
     if len(password) > 200:
-        return "Zu lang, höchstens 200 Zeichen."
+        return tr("Zu lang, höchstens 200 Zeichen.")
     if len(set(lowered)) < 6 or any(word in lowered for word in ("kerberos", "asterisk", "fritzbox", "passwort", "password", "12345", "qwertz")):
-        return "Zu leicht zu erraten, bitte ein anderes wählen."
+        return tr("Zu leicht zu erraten, bitte ein anderes wählen.")
     return ""
 
 

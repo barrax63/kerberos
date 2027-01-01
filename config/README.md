@@ -10,7 +10,7 @@ Fixed helper routines of the dialplan: lists, call log, display on the phone, mu
 
 ### kerberos/ (only in the volume)
 
-The configuration edited in Kerberos under *Einrichtung*. `web/anlage.py` checks it and translates it, used by both the web UI and the helper in the Asterisk container:
+The configuration edited in Kerberos under *Setup*. `web/anlage.py` checks it and translates it, used by both the web UI and the helper in the Asterisk container:
 
 | File | |
 | --- | --- |
@@ -46,6 +46,8 @@ docker compose cp ./config/listen.conf asterisk:/etc/asterisk/listen.conf # rest
 Only the SIP transport. At the end it includes `kerberos/anschluesse.conf` with the lines entered in Kerberos.
 
 ## Web UI ("Kerberos")
+
+Languages: the code contains German texts in `tr("…")` (Python) and ``tr`…` `` (`app.js`), `web/en.json` translates them. The unit tests fail if a translation is missing or no longer needed. Names and announcements entered by users are never translated. E-mails are sent in the language in which they were set up.
 
 Path of a request: HTTPS in front → `nginx` (limits, visitor address) → `web`. In front is one of these, chosen with `COMPOSE_FILE`:
 

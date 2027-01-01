@@ -2,9 +2,15 @@
 "use strict";
 (() => {
   const BRAND = "Kerberos";
+  // Im Code stehen deutsche Texte, en.js uebersetzt sie: tr`Noch ${n} Anrufe` sucht "Noch {0} Anrufe"
+  const TEXTS = window.KERBEROS_TEXTS || {}, LOCALE = window.KERBEROS_TEXTS ? "en-GB" : "de-DE";
+  const tr = (parts, ...values) => {
+    const key = typeof parts === "string" ? parts : parts.reduce((text, part, i) => `${text}{${i - 1}}${part}`);
+    return (TEXTS[key] ?? key).replace(/\{(\d)\}/g, (all, i) => i in values ? values[i] : all);
+  };
   // Wer eine geaenderte Fassung betreibt, muss hier auf deren Quelltext zeigen (AGPL, Abschnitt 13)
   const SOURCE = "https://github.com/barrax63/kerberos";
-  const NAMES = { whitelist: "Whitelist", blacklist: "Blacklist", unbekannt: "Keine Liste" };
+  const NAMES = { whitelist: "Whitelist", blacklist: "Blacklist", unbekannt: tr`Keine Liste` };
   const ICONS = {
     home: "M3 11l9-7 9 7M5.5 9.500V20h13V9.500M10 20v-6h4v6",
     live: "M3 12h3.500l2.500-7 5 14 2.500-7H21",
@@ -27,7 +33,7 @@
     back: "M11 7l-5 5 5 5M18 7l-5 5 5 5", forward: "M13 7l5 5-5 5M6 7l5 5-5 5",
     download: "M12 4v11M7.500 11l4.500 4.500 4.500-4.500M5 20h14", close: "M6 6l12 12M18 6L6 18",
   };
-  const VIEWS = { "/": ["Übersicht", "home"], "/live/": ["Live", "live"], "/calls/": ["Anrufe", "calls"], "/lists/": ["Anruflisten", "lists"], "/recordings/": ["Aufnahmen", "mic"], "/sounds/": ["Ansagen", "sound"], "/setup/": ["Einrichtung", "setup"], "/admin/": ["Verwaltung", "admin"] };
+  const VIEWS = { "/": [tr`Übersicht`, "home"], "/live/": ["Live", "live"], "/calls/": [tr`Anrufe`, "calls"], "/lists/": [tr`Anruflisten`, "lists"], "/recordings/": [tr`Aufnahmen`, "mic"], "/sounds/": [tr`Ansagen`, "sound"], "/setup/": [tr`Einrichtung`, "setup"], "/admin/": [tr`Verwaltung`, "admin"] };
   // Recht, das eine Seite verlangt. Der Server prueft es selbst, hier geht es nur um die Anzeige
   const NEEDS = { "/live/": "calls", "/calls/": "calls", "/recordings/": "recordings", "/setup/": "config", "/sounds/": "config", "/admin/": "admin" };
   const ALL_RIGHTS = ["calls", "lists", "recordings", "delete", "admin", "config", "publish", "users"];
@@ -53,15 +59,15 @@
   const iconButton = (name, label, onclick, cls = "") => h("button", { type: "button", class: `icon-btn ${cls}`, title: label, "aria-label": label, onclick }, icon(name));
   const badge = (list) => h("span", { class: `badge ${list}` }, NAMES[list]);
   const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-  const time = (d) => d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  const time = (d) => d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
   function day(d) {
     const diff = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
-    if (diff === 0) return "Heute";
-    if (diff === 1) return "Gestern";
-    return d.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+    if (diff === 0) return tr`Heute`;
+    if (diff === 1) return tr`Gestern`;
+    return d.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
   }
   // +49171... wird als 0171... angezeigt, so wie man die Nummer kennt
-  const pretty = (n) => !n ? "Unterdrückte Nummer" : n.startsWith("+49") ? "0" + n.slice(3) : n;
+  const pretty = (n) => !n ? tr`Unterdrückte Nummer` : n.startsWith("+49") ? "0" + n.slice(3) : n;
   function member(number) {
     if (!state) return null;
     for (const list of ["whitelist", "blacklist"]) {
@@ -77,10 +83,10 @@
   function link(text, href) { return href ? h("a", { href }, text) : text; }
   const callUrl = (call) => `/calls/${call.id}`;
   // Angerufener Anschluss: Name aus der .env, sonst die laufende Nummer, sobald es mehrere gibt
-  const lineName = (n) => !n ? "" : state?.lines[n] || (Object.keys(state?.lines || {}).length || n > 1 ? `Anschluss ${n}` : "");
+  const lineName = (n) => !n ? "" : state?.lines[n] || (Object.keys(state?.lines || {}).length || n > 1 ? tr`Anschluss ${n}` : "");
   const passed = (flows) => flows.length === 1 ? flows[0] : { name: flows.map((f) => f.name).join(" → "), ring: flows.some((f) => f.ring), voicemail: flows.some((f) => f.voicemail) };
   // Der Ablauf, den der Anrufer erlebt hat. Aeltere Anrufe haben keinen vermerkt, damals hing er an der Liste
-  const flowOf = (call) => call.flow ? passed(call.flow.split("+").map((id) => state?.flows[id] || { name: id })) : { whitelist: { name: "Direkt durch", ring: true }, blacklist: { name: "Hotline" } }[call.path] || { name: "Warteschleife", ring: true };
+  const flowOf = (call) => call.flow ? passed(call.flow.split("+").map((id) => state?.flows[id] || { name: id })) : { whitelist: { name: tr`Direkt durch`, ring: true }, blacklist: { name: "Hotline" } }[call.path] || { name: tr`Warteschleife`, ring: true };
   const isHotline = (call) => !flowOf(call).ring && !flowOf(call).voicemail;
   const matches = (...texts) => {
     const q = query.trim().toLowerCase(), digits = q.replace(/[\s/()-]/g, "");
@@ -96,10 +102,10 @@
     let response;
     try {
       response = await fetch(url, body ? { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "web-ui" }, body: JSON.stringify(body) } : { headers: background });
-    } catch { throw new Error("Keine Verbindung zum Server"); }
+    } catch { throw new Error(tr`Keine Verbindung zum Server`); }
     if (response.status === 401) { location.assign("/login"); return new Promise(() => {}); }
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || "Das hat nicht geklappt. Bitte noch einmal versuchen.");
+    if (!response.ok) throw new Error(data.error || tr`Das hat nicht geklappt. Bitte noch einmal versuchen.`);
     return data;
   }
   function accept(data) {
@@ -109,11 +115,11 @@
     const before = state && new Set(state.calls.map((c) => c.id));
     fresh = new Set(before ? data.calls.filter((c) => !before.has(c.id)).map((c) => c.id) : []);
     for (const right of ALL_RIGHTS) document.body.classList.toggle(`no-${right}`, !data.me.rights.includes(right));
-    logout.title = `Angemeldet als ${data.me.name}`;
+    logout.title = tr`Angemeldet als ${data.me.name}`;
     seen = now; state = data; update();
   }
   async function refresh() {
-    try { accept(await request("/api/state")); } catch (err) { offline.textContent = `${err.message}. Die Anzeige ist möglicherweise veraltet.`; offline.hidden = false; }
+    try { accept(await request("/api/state")); } catch (err) { offline.textContent = tr`${err.message}. Die Anzeige ist möglicherweise veraltet.`; offline.hidden = false; }
   }
   async function saveEntry(entry, message, undo) {
     accept(await request("/api/lists", { action: "save", ...entry }));
@@ -122,13 +128,13 @@
   async function removeEntry(entry) {
     try {
       accept(await request("/api/lists", { action: "delete", number: entry.number }));
-      toast(`${entry.name} von der ${NAMES[entry.list]} gelöscht`, () => saveEntry(entry, `${entry.name} ist wieder da`));
+      toast(tr`${entry.name} von der ${NAMES[entry.list]} gelöscht`, () => saveEntry(entry, tr`${entry.name} ist wieder da`));
     } catch (err) { toast(err.message); }
   }
   async function putOn(number, list) {
     const known = member(number);
     if (!known) return entryDialog({ number, list, name: "" });
-    try { await saveEntry({ ...known, list }, `${known.name} steht jetzt auf der ${NAMES[list]}`, () => saveEntry(known, `${known.name} steht wieder auf der ${NAMES[known.list]}`)); }
+    try { await saveEntry({ ...known, list }, tr`${known.name} steht jetzt auf der ${NAMES[list]}`, () => saveEntry(known, tr`${known.name} steht wieder auf der ${NAMES[known.list]}`)); }
     catch (err) { toast(err.message); }
   }
 
@@ -137,11 +143,11 @@
   function toast(text, undo) {
     document.querySelector(".toast")?.remove();
     const box = h("div", { class: "toast", role: "status" }, h("span", {}, text),
-      undo && h("button", { type: "button", onclick: () => { box.remove(); Promise.resolve(undo()).catch((err) => toast(err.message)); } }, "Rückgängig"));
+      undo && h("button", { type: "button", onclick: () => { box.remove(); Promise.resolve(undo()).catch((err) => toast(err.message)); } }, tr`Rückgängig`));
     document.body.append(box);
     clearTimeout(toastTimer); toastTimer = setTimeout(() => box.remove(), undo ? 8000 : 4000);
   }
-  function dialog(title, content, submit, { label = "Speichern", danger = false } = {}) {
+  function dialog(title, content, submit, { label = tr`Speichern`, danger = false } = {}) {
     const error = h("p", { class: "error", role: "alert", hidden: true });
     const go = h("button", { class: `primary ${danger ? "danger" : ""}` }, label);
     const box = h("dialog", { "aria-labelledby": "dialog-title", onclose: () => box.remove(), onclick: (e) => { if (e.target === box) box.close(); } },
@@ -149,20 +155,20 @@
         e.preventDefault(); go.disabled = true; error.hidden = true;
         try { await submit(new FormData(e.target)); box.close(); } catch (err) { error.textContent = err.message; error.hidden = false; go.disabled = false; }
       } }, h("h2", { id: "dialog-title" }, title), content, error,
-      h("div", { class: "buttons" }, h("button", { type: "button", class: "btn", onclick: () => box.close() }, "Abbrechen"), go)));
+      h("div", { class: "buttons" }, h("button", { type: "button", class: "btn", onclick: () => box.close() }, tr`Abbrechen`), go)));
     document.body.append(box); box.showModal();
     return box;
   }
   function entryDialog(entry = { number: "", name: "", list: "whitelist" }) {
     const old = member(entry.number);
     const option = (value, hint) => h("label", {}, h("input", { type: "radio", name: "list", value, checked: entry.list === value }), NAMES[value], h("small", {}, hint));
-    const box = dialog(old ? "Eintrag bearbeiten" : "Nummer eintragen", [
-      h("label", {}, "Rufnummer", h("input", { name: "number", type: "tel", required: true, maxlength: 40, autocomplete: "off", placeholder: "0171 1234567", value: entry.number && pretty(entry.number) })),
+    const box = dialog(old ? tr`Eintrag bearbeiten` : tr`Nummer eintragen`, [
+      h("label", {}, tr`Rufnummer`, h("input", { name: "number", type: "tel", required: true, maxlength: 40, autocomplete: "off", placeholder: "0171 1234567", value: entry.number && pretty(entry.number) })),
       h("label", {}, "Name", h("input", { name: "name", required: true, maxlength: 60, autocomplete: "off", value: entry.name })),
-      h("fieldset", {}, h("legend", {}, "Liste"), h("div", { class: "choice" }, option("whitelist", state?.ways.whitelist), option("blacklist", state?.ways.blacklist))),
+      h("fieldset", {}, h("legend", {}, tr`Liste`), h("div", { class: "choice" }, option("whitelist", state?.ways.whitelist), option("blacklist", state?.ways.blacklist))),
     ], async (form) => {
       const value = Object.fromEntries(form);
-      await saveEntry({ ...value, old: old ? old.number : "" }, `${value.name.trim()} steht jetzt auf der ${NAMES[value.list]}`);
+      await saveEntry({ ...value, old: old ? old.number : "" }, tr`${value.name.trim()} steht jetzt auf der ${NAMES[value.list]}`);
     });
     box.querySelector(entry.number ? "[name=name]" : "[name=number]").focus();
   }
@@ -171,18 +177,18 @@
   const audio = new Audio(); audio.preload = "metadata";
   let current = null, dragging = false;
   const label = h("div", { class: "who" });
-  const toggle = iconButton("play", "Abspielen", () => audio.paused ? audio.play().catch(playError) : audio.pause(), "play");
+  const toggle = iconButton("play", tr`Abspielen`, () => audio.paused ? audio.play().catch(playError) : audio.pause(), "play");
   const at = h("span", { class: "num" }, "0:00"), total = h("span", { class: "num" }, "0:00");
   const seek = h("input", { type: "range", min: 0, max: 1000, value: 0, "aria-label": "Position", oninput: () => { dragging = true; showTime(seek.value / 1000 * length()); }, onchange: () => { audio.currentTime = seek.value / 1000 * length(); dragging = false; } });
-  const speed = h("button", { type: "button", class: "btn speed num", "aria-label": "Geschwindigkeit", title: "Geschwindigkeit", onclick: () => { const steps = [1, 1.5, 2]; audio.defaultPlaybackRate = audio.playbackRate = steps[(steps.indexOf(audio.playbackRate) + 1) % 3]; speed.textContent = `${String(audio.playbackRate).replace(".", ",")}×`; } }, "1×");
+  const speed = h("button", { type: "button", class: "btn speed num", "aria-label": tr`Geschwindigkeit`, title: tr`Geschwindigkeit`, onclick: () => { const steps = [1, 1.5, 2]; audio.defaultPlaybackRate = audio.playbackRate = steps[(steps.indexOf(audio.playbackRate) + 1) % 3]; speed.textContent = `${String(audio.playbackRate).replace(".", ",")}×`; } }, "1×");
   const jump = (s) => { audio.currentTime = Math.min(Math.max(audio.currentTime + s, 0), length()); };
-  const save = h("a", { class: "icon-btn", title: "Herunterladen", "aria-label": "Herunterladen" }, icon("download"));
-  const player = h("section", { class: "player", "aria-label": "Wiedergabe", hidden: true },
-    h("div", { class: "controls" }, iconButton("back", "10 Sekunden zurück", () => jump(-10)), toggle, iconButton("forward", "10 Sekunden vor", () => jump(10))),
-    label, h("div", { class: "seek" }, at, seek, total), h("div", { class: "extra" }, speed, save, iconButton("close", "Wiedergabe schließen", stop)));
+  const save = h("a", { class: "icon-btn", title: tr`Herunterladen`, "aria-label": tr`Herunterladen` }, icon("download"));
+  const player = h("section", { class: "player", "aria-label": tr`Wiedergabe`, hidden: true },
+    h("div", { class: "controls" }, iconButton("back", tr`10 Sekunden zurück`, () => jump(-10)), toggle, iconButton("forward", tr`10 Sekunden vor`, () => jump(10))),
+    label, h("div", { class: "seek" }, at, seek, total), h("div", { class: "extra" }, speed, save, iconButton("close", tr`Wiedergabe schließen`, stop)));
   const length = () => Number.isFinite(audio.duration) ? audio.duration : current ? current.seconds : 0;
-  function showTime(t) { const l = length(); at.textContent = clock(t); total.textContent = clock(l); const p = l ? t / l : 0; if (!dragging) seek.value = Math.round(p * 1000); seek.style.setProperty("--done", `${p * 100}%`); seek.setAttribute("aria-valuetext", `${clock(t)} von ${clock(l)}`); }
-  function playError(err) { if (err.name !== "AbortError") { toast("Die Aufnahme lässt sich nicht abspielen."); } }
+  function showTime(t) { const l = length(); at.textContent = clock(t); total.textContent = clock(l); const p = l ? t / l : 0; if (!dragging) seek.value = Math.round(p * 1000); seek.style.setProperty("--done", `${p * 100}%`); seek.setAttribute("aria-valuetext", tr`${clock(t)} von ${clock(l)}`); }
+  function playError(err) { if (err.name !== "AbortError") { toast(tr`Die Aufnahme lässt sich nicht abspielen.`); } }
   const fileUrl = (rec) => `/recordings/file/${encodeURIComponent(rec.file)}`;
   const saveName = (rec) => rec.file.replace(/\.\w+$/, "") + ".wav";
   function play(rec, from) {
@@ -200,13 +206,13 @@
   const space = () => document.documentElement.style.setProperty("--player", player.hidden ? "0px" : `${player.offsetHeight}px`);
   function playing() {
     const on = !audio.paused;
-    document.querySelectorAll("[data-whole]").forEach((b) => { const me = on && current?.file === b.dataset.whole; b.replaceChildren(icon(me ? "stop" : "play"), me ? "Abspielen beenden" : "Aufnahme abspielen"); });
-    toggle.replaceChildren(icon(on ? "pause" : "play")); toggle.title = on ? "Pause" : "Abspielen"; toggle.setAttribute("aria-label", toggle.title);
-    document.querySelectorAll("[data-file]").forEach((b) => { const me = on && current && b.dataset.file === current.file; b.replaceChildren(icon(me ? "pause" : "play")); b.setAttribute("aria-label", me ? "Pause" : "Abspielen"); b.title = me ? "Pause" : "Abspielen"; });
+    document.querySelectorAll("[data-whole]").forEach((b) => { const me = on && current?.file === b.dataset.whole; b.replaceChildren(icon(me ? "stop" : "play"), me ? tr`Abspielen beenden` : tr`Aufnahme abspielen`); });
+    toggle.replaceChildren(icon(on ? "pause" : "play")); toggle.title = on ? "Pause" : tr`Abspielen`; toggle.setAttribute("aria-label", toggle.title);
+    document.querySelectorAll("[data-file]").forEach((b) => { const me = on && current && b.dataset.file === current.file; b.replaceChildren(icon(me ? "pause" : "play")); b.setAttribute("aria-label", me ? "Pause" : tr`Abspielen`); b.title = me ? "Pause" : tr`Abspielen`; });
   }
   for (const e of ["play", "pause", "ended"]) audio.addEventListener(e, playing);
   for (const e of ["timeupdate", "loadedmetadata", "seeked"]) audio.addEventListener(e, () => { if (!dragging) showTime(audio.currentTime); follow(); });
-  audio.addEventListener("error", () => { if (current) toast("Die Aufnahme lässt sich nicht abspielen."); });
+  audio.addEventListener("error", () => { if (current) toast(tr`Die Aufnahme lässt sich nicht abspielen.`); });
   document.addEventListener("keydown", (e) => {
     if (!current || e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]") || e.target.closest("input:not([type=range]),button,a,select")) return;
     if (e.key === " ") { e.preventDefault(); toggle.click(); }
@@ -218,17 +224,17 @@
     const button = h("button", { type: "button", class: "primary", onclick: () => current?.file === rec.file && !audio.paused ? stop() : play(rec) });
     button.dataset.whole = rec.file; return button;
   }
-  const playButton = (rec) => { const b = iconButton("play", "Abspielen", () => play(rec), "play"); b.dataset.file = rec.file; return b; };
+  const playButton = (rec) => { const b = iconButton("play", tr`Abspielen`, () => play(rec), "play"); b.dataset.file = rec.file; return b; };
 
   // ---- Zeilen ----
   function outcome(call) {
     const way = flowOf(call), message = recordingOf(call);
-    if (message?.voicemail && message.seconds >= 2) return ["Nachricht hinterlassen", message.seconds];
+    if (message?.voicemail && message.seconds >= 2) return [tr`Nachricht hinterlassen`, message.seconds];
     if (isHotline(call)) return [way.name, call.seconds];
     // Aeltere Anrufe wissen nicht, ob die Voicemail dran war. Ohne Telefon im Ablauf gibt es nur sie
-    if (call.voicemail || (way.voicemail && !way.ring && !call.result)) return ["Keine Nachricht hinterlassen", call.seconds];
-    const texts = { ANSWER: "Angenommen", BUSY: "Besetzt oder abgelehnt", NOANSWER: "Nicht angenommen", CANCEL: "Hat beim Klingeln aufgelegt", "": "Hat vor dem Klingeln aufgelegt" };
-    return [texts[call.result] ?? "Telefon nicht erreichbar", call.result === "ANSWER" ? call.talk : call.seconds];
+    if (call.voicemail || (way.voicemail && !way.ring && !call.result)) return [tr`Keine Nachricht hinterlassen`, call.seconds];
+    const texts = { ANSWER: tr`Angenommen`, BUSY: tr`Besetzt oder abgelehnt`, NOANSWER: tr`Nicht angenommen`, CANCEL: tr`Hat beim Klingeln aufgelegt`, "": tr`Hat vor dem Klingeln aufgelegt` };
+    return [texts[call.result] ?? tr`Telefon nicht erreichbar`, call.result === "ANSWER" ? call.talk : call.seconds];
   }
   // Die Aufnahme beginnt nach Begruessung und Hinweis, aber immer waehrend des Anrufs
   function recordingOf(call) {
@@ -238,18 +244,18 @@
   // Die Plakette zeigt die Liste zum Zeitpunkt des Anrufs. Hat sich seitdem etwas geaendert, steht es darunter.
   function memberCell(call, known) {
     const then = NAMES[call.path] && call.path !== "unbekannt" ? call.path : null, now = known ? known.list : null;
-    return h("div", { class: "member" }, then ? badge(then) : h("span", { class: "dim" }, "Keine Liste"),
-      call.number && then !== now ? h("small", { class: "dim" }, now ? `jetzt ${NAMES[now]}` : "jetzt keine Liste") : null);
+    return h("div", { class: "member" }, then ? badge(then) : h("span", { class: "dim" }, tr`Keine Liste`),
+      call.number && then !== now ? h("small", { class: "dim" }, now ? tr`jetzt ${NAMES[now]}` : tr`jetzt keine Liste`) : null);
   }
   function callRow(call, withDay) {
     const start = new Date(call.start * 1000), known = member(call.number), rec = recordingOf(call), [text, seconds] = outcome(call);
-    const listButton = (list, name) => known?.list === list ? null : iconButton(name, `Auf die ${NAMES[list]} setzen`, () => putOn(call.number, list));
+    const listButton = (list, name) => known?.list === list ? null : iconButton(name, tr`Auf die ${NAMES[list]} setzen`, () => putOn(call.number, list));
     return h("li", { class: `row-call ${fresh.has(call.id) ? "fresh" : ""}` },
-      h("div", { class: "when num dim" }, withDay ? `${day(start) === "Heute" || day(start) === "Gestern" ? day(start) : start.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })}, ${time(start)}` : `${time(start)} Uhr`, lineName(call.line) ? h("small", { title: "Angerufene Nummer" }, `an ${lineName(call.line)}`) : null),
+      h("div", { class: "when num dim" }, withDay ? `${day(start) === "Heute" || day(start) === "Gestern" ? day(start) : start.toLocaleDateString(LOCALE, { day: "2-digit", month: "2-digit" })}, ${time(start)}` : tr`${time(start)} Uhr`, lineName(call.line) ? h("small", { title: tr`Angerufene Nummer` }, tr`an ${lineName(call.line)}`) : null),
       person(call.number, "", callUrl(call)),
-      h("div", { class: "result" }, text, " ", h("span", { class: "dim num", title: call.result === "ANSWER" ? "Gesprächsdauer" : "Dauer des Anrufs" }, clock(seconds))),
+      h("div", { class: "result" }, text, " ", h("span", { class: "dim num", title: call.result === "ANSWER" ? tr`Gesprächsdauer` : tr`Dauer des Anrufs` }, clock(seconds))),
       memberCell(call, known),
-      h("div", { class: "tools" }, rec && playButton(rec), call.number && h("span", { class: "tools", "data-right": "lists" }, listButton("whitelist", "check"), listButton("blacklist", "block"), known && [iconButton("edit", "Eintrag bearbeiten", () => entryDialog(known)), iconButton("unlist", `Von der ${NAMES[known.list]} löschen`, () => removeEntry(known), "delete")])));
+      h("div", { class: "tools" }, rec && playButton(rec), call.number && h("span", { class: "tools", "data-right": "lists" }, listButton("whitelist", "check"), listButton("blacklist", "block"), known && [iconButton("edit", tr`Eintrag bearbeiten`, () => entryDialog(known)), iconButton("unlist", tr`Von der ${NAMES[known.list]} löschen`, () => removeEntry(known), "delete")])));
   }
   function grouped(items, start, row) {
     const out = []; let last = "", rows;
@@ -262,68 +268,68 @@
   function redraw(draw) { const tops = scrollAreas(); draw(); scrollBack(tops); }
   const toTop = () => view.querySelectorAll("[data-scroll]").forEach((el) => { el.scrollTop = 0; });
   const empty = (text) => h("p", { class: "empty" }, text);
-  const more = (count) => count > shown ? h("p", { class: "empty" }, h("button", { type: "button", class: "btn", onclick: () => { shown += 50; update(); } }, `Weitere anzeigen (${count - shown})`)) : null;
+  const more = (count) => count > shown ? h("p", { class: "empty" }, h("button", { type: "button", class: "btn", onclick: () => { shown += 50; update(); } }, tr`Weitere anzeigen (${count - shown})`)) : null;
   const searchBox = (hint) => h("div", { class: "search" }, icon("search"), h("input", { type: "search", placeholder: hint, "aria-label": hint, value: query, oninput: (e) => { query = e.target.value; shown = 50; update(); toTop(); } }));
   const head = (title, ...actions) => h("div", { class: "head" }, h("h1", { tabindex: -1 }, title), h("div", { class: "actions" }, actions));
-  const addButton = () => h("button", { type: "button", class: "primary", "data-right": "lists", onclick: () => entryDialog() }, icon("plus"), "Nummer eintragen");
+  const addButton = () => h("button", { type: "button", class: "primary", "data-right": "lists", onclick: () => entryDialog() }, icon("plus"), tr`Nummer eintragen`);
 
   // ---- Seiten: Kopf einmal bauen, danach nur den Inhalt erneuern ----
   const PAGES = {
     "/"(root) {
       const status = h("div", { class: "status" }), list = h("div");
-      const start = h("section", { class: "panel start", hidden: true, "data-right": "config" }, h("header", {}, h("h2", {}, "Erste Schritte")), h("ol", {},
-        h("li", {}, "Lege in der Fritzbox unter Telefonie, Telefoniegeräte ein IP-Telefon an, das nur auf die Nummer für Kerberos reagiert."),
-        h("li", {}, "Trage es unter ", h("a", { href: "/setup/" }, "Einrichtung"), " bei Anschlüsse ein, zusammen mit der Adresse der Fritzbox, und veröffentliche."),
-        h("li", {}, "Ruf die Nummer an. Dein Haustelefon klingelt, und der Anruf erscheint hier."),
-        h("li", {}, "Nimm unter ", h("a", { href: "/sounds/" }, "Ansagen"), " eigene Ansagen auf und baue daraus Abläufe.")));
-      root.append(head("Übersicht", addButton()), start, status, h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Letzte Anrufe"), h("a", { href: "/calls/" }, "Alle Anrufe")), list));
+      const start = h("section", { class: "panel start", hidden: true, "data-right": "config" }, h("header", {}, h("h2", {}, tr`Erste Schritte`)), h("ol", {},
+        h("li", {}, tr`Lege in der Fritzbox unter Telefonie, Telefoniegeräte ein IP-Telefon an, das nur auf die Nummer für Kerberos reagiert.`),
+        h("li", {}, tr`Trage es unter `, h("a", { href: "/setup/" }, tr`Einrichtung`), tr` bei Anschlüsse ein, zusammen mit der Adresse der Fritzbox, und veröffentliche.`),
+        h("li", {}, tr`Ruf die Nummer an. Dein Haustelefon klingelt, und der Anruf erscheint hier.`),
+        h("li", {}, tr`Nimm unter `, h("a", { href: "/sounds/" }, tr`Ansagen`), tr` eigene Ansagen auf und baue daraus Abläufe.`)));
+      root.append(head(tr`Übersicht`, addButton()), start, status, h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Letzte Anrufe`), h("a", { href: "/calls/" }, tr`Alle Anrufe`)), list));
       return () => {
         start.hidden = state.ready;
         const s = state.status, today = new Date().setHours(0, 0, 0, 0) / 1000, month = Date.now() / 1000 - 30 * 86400;
                 const ok = s.running && s.registered;
         const todays = state.calls.filter((c) => c.start >= today);
         status.replaceChildren(
-          h("div", {}, h("dl", {}, h("dt", {}, "Telefonanlage"), h("dd", { class: "line" }, h("span", { class: `lamp ${ok ? "on" : ""}` }), ok ? "Mit der Fritzbox verbunden" : s.running ? "Nicht bei der Fritzbox angemeldet" : "Asterisk antwortet nicht"))),
-          cell("Aktive Anrufe", s.active ? h("a", { href: "/live/" }, s.active) : 0), cell("Anrufe heute", todays.length),
-          cell("Hotline, 30 Tage", state.calls.filter((c) => isHotline(c) && c.start >= month).length));
-        list.replaceChildren(state.calls.length ? h("ul", { class: "rows" }, state.calls.slice(0, 8).map((c) => callRow(c, true))) : empty("Noch keine Anrufe aufgezeichnet. Der Verlauf beginnt mit dem nächsten Anruf."));
+          h("div", {}, h("dl", {}, h("dt", {}, tr`Telefonanlage`), h("dd", { class: "line" }, h("span", { class: `lamp ${ok ? "on" : ""}` }), ok ? tr`Mit der Fritzbox verbunden` : s.running ? tr`Nicht bei der Fritzbox angemeldet` : tr`Asterisk antwortet nicht`))),
+          cell(tr`Aktive Anrufe`, s.active ? h("a", { href: "/live/" }, s.active) : 0), cell(tr`Anrufe heute`, todays.length),
+          cell(tr`Hotline, 30 Tage`, state.calls.filter((c) => isHotline(c) && c.start >= month).length));
+        list.replaceChildren(state.calls.length ? h("ul", { class: "rows" }, state.calls.slice(0, 8).map((c) => callRow(c, true))) : empty(tr`Noch keine Anrufe aufgezeichnet. Der Verlauf beginnt mit dem nächsten Anruf.`));
       };
     },
     "/calls/"(root) {
       root.classList.add("fill");
-      const list = h("section", { class: "panel", "data-scroll": "list", tabindex: 0, "aria-label": "Anrufverlauf" }), segments = h("div", { class: "segments", role: "group", "aria-label": "Nach Weg filtern" });
-      const lineBox = h("select", { class: "lines", "aria-label": "Nach angerufener Nummer filtern", hidden: true, onchange: (e) => { line = e.target.value; shown = 50; update(); toTop(); } });
-      root.append(head("Anrufe"), h("div", { class: "filters" }, searchBox("Name oder Nummer suchen"), lineBox, segments), list);
+      const list = h("section", { class: "panel", "data-scroll": "list", tabindex: 0, "aria-label": tr`Anrufverlauf` }), segments = h("div", { class: "segments", role: "group", "aria-label": tr`Nach Weg filtern` });
+      const lineBox = h("select", { class: "lines", "aria-label": tr`Nach angerufener Nummer filtern`, hidden: true, onchange: (e) => { line = e.target.value; shown = 50; update(); toTop(); } });
+      root.append(head(tr`Anrufe`), h("div", { class: "filters" }, searchBox(tr`Name oder Nummer suchen`), lineBox, segments), list);
       return () => {
-        segments.replaceChildren(...[["", "Alle"], ...Object.entries(NAMES)].map(([value, text]) => h("button", { type: "button", "aria-pressed": String(filter === value), onclick: () => { filter = value; shown = 50; update(); toTop(); segments.querySelector("[aria-pressed=true]").focus(); } }, text)));
+        segments.replaceChildren(...[["", tr`Alle`], ...Object.entries(NAMES)].map(([value, text]) => h("button", { type: "button", "aria-pressed": String(filter === value), onclick: () => { filter = value; shown = 50; update(); toTop(); segments.querySelector("[aria-pressed=true]").focus(); } }, text)));
         const used = [...new Set(state.calls.map((c) => c.line).filter(Boolean))].sort();
         lineBox.hidden = used.length < 2; if (used.length < 2) line = "";
-        lineBox.replaceChildren(h("option", { value: "" }, "Alle Nummern"), ...used.map((n) => h("option", { value: n, selected: String(n) === line }, lineName(n))));
+        lineBox.replaceChildren(h("option", { value: "" }, tr`Alle Nummern`), ...used.map((n) => h("option", { value: n, selected: String(n) === line }, lineName(n))));
         const found = state.calls.filter((c) => (!filter || c.path === filter) && (!line || String(c.line) === line) && matches(member(c.number)?.name, c.number, pretty(c.number), lineName(c.line), flowOf(c).name));
-        list.replaceChildren(...(found.length ? grouped(found.slice(0, shown), (c) => new Date(c.start * 1000), (c) => callRow(c)) : [empty(state.calls.length ? "Kein Anruf passt dazu." : "Noch keine Anrufe aufgezeichnet. Der Verlauf beginnt mit dem nächsten Anruf.")]), more(found.length) || "");
+        list.replaceChildren(...(found.length ? grouped(found.slice(0, shown), (c) => new Date(c.start * 1000), (c) => callRow(c)) : [empty(state.calls.length ? tr`Kein Anruf passt dazu.` : tr`Noch keine Anrufe aufgezeichnet. Der Verlauf beginnt mit dem nächsten Anruf.`)]), more(found.length) || "");
       };
     },
     "/lists/"(root) {
       root.classList.add("fill");
       const lists = h("div", { class: "two" });
-      root.append(head("Anruflisten", h("a", { class: "btn", "data-right": "lists", href: "/lists/listen.conf", download: "listen.conf" }, icon("download"), "Sicherung"), addButton()), h("div", { class: "filters" }, searchBox("Name oder Nummer suchen")), lists);
+      root.append(head(tr`Anruflisten`, h("a", { class: "btn", "data-right": "lists", href: "/lists/listen.conf", download: "listen.conf" }, icon("download"), tr`Sicherung`), addButton()), h("div", { class: "filters" }, searchBox(tr`Name oder Nummer suchen`)), lists);
       return () => lists.replaceChildren(...[["whitelist", state.ways.whitelist, "blacklist", "block"], ["blacklist", state.ways.blacklist, "whitelist", "check"]].map(([list, hint, other, sign]) => {
         const all = state.lists[list], found = all.filter((e) => matches(e.name, e.number, pretty(e.number))).sort((a, b) => a.name.localeCompare(b.name, "de"));
         return h("section", { class: "panel" }, h("header", {}, h("h2", {}, NAMES[list], h("small", { class: "dim" }, hint)), h("span", { class: "dim num" }, all.length)),
           h("div", { class: "area", "data-scroll": list, tabindex: 0, role: "region", "aria-label": NAMES[list] }, found.length ? h("ul", { class: "rows" }, found.map((e) => h("li", { class: "row-entry" }, person(e.number), h("div", { class: "tools", "data-right": "lists" },
-            iconButton(sign, `Auf die ${NAMES[other]} verschieben`, () => putOn(e.number, other)), iconButton("edit", "Bearbeiten", () => entryDialog({ ...e, list })), iconButton("trash", "Löschen", () => removeEntry({ ...e, list }), "delete"))))) : empty(all.length ? "Kein Eintrag passt dazu." : "Noch keine Nummer eingetragen.")));
+            iconButton(sign, tr`Auf die ${NAMES[other]} verschieben`, () => putOn(e.number, other)), iconButton("edit", tr`Bearbeiten`, () => entryDialog({ ...e, list })), iconButton("trash", tr`Löschen`, () => removeEntry({ ...e, list }), "delete"))))) : empty(all.length ? tr`Kein Eintrag passt dazu.` : tr`Noch keine Nummer eingetragen.`)));
       }));
     },
     "/recordings/"(root) {
       root.classList.add("fill");
-      const list = h("section", { class: "panel", "data-scroll": "list", tabindex: 0, "aria-label": "Aufnahmen" });
-      root.append(head("Aufnahmen"), h("div", { class: "filters" }, searchBox("Name oder Nummer suchen")), list);
+      const list = h("section", { class: "panel", "data-scroll": "list", tabindex: 0, "aria-label": tr`Aufnahmen` });
+      root.append(head(tr`Aufnahmen`), h("div", { class: "filters" }, searchBox(tr`Name oder Nummer suchen`)), list);
       return () => {
         const found = state.recordings.filter((r) => matches(member(r.number)?.name, r.number, pretty(r.number), r.file));
         list.replaceChildren(...(found.length ? grouped(found.slice(0, shown), (r) => new Date(r.start * 1000), (r) => h("li", { class: `row-rec ${current?.file === r.file ? "current" : ""}` }, playButton(r), person(r.number, r.file.startsWith("-") ? "" : r.file, (() => { const c = state.calls.find((x) => recordingOf(x) === r); return c && callUrl(c); })()),
-          h("div", { class: "when num dim" }, `${time(new Date(r.start * 1000))} Uhr`, r.voicemail && h("small", {}, "Voicemail")), h("div", { class: "len num dim" }, clock(r.seconds)),
-          h("div", { class: "tools" }, h("a", { class: "icon-btn", href: fileUrl(r), download: saveName(r), title: "Herunterladen", "aria-label": "Herunterladen" }, icon("download")), h("span", { "data-right": "delete" }, iconButton("trash", "Löschen", () => removeRecording(r), "delete")))))
-          : [empty(state.recordings.length ? "Keine Aufnahme passt dazu." : "Noch keine Aufnahmen. Aufgezeichnet werden nur die Hotline und die Voicemail.")]), more(found.length) || "");
+          h("div", { class: "when num dim" }, tr`${time(new Date(r.start * 1000))} Uhr`, r.voicemail && h("small", {}, "Voicemail")), h("div", { class: "len num dim" }, clock(r.seconds)),
+          h("div", { class: "tools" }, h("a", { class: "icon-btn", href: fileUrl(r), download: saveName(r), title: tr`Herunterladen`, "aria-label": tr`Herunterladen` }, icon("download")), h("span", { "data-right": "delete" }, iconButton("trash", tr`Löschen`, () => removeRecording(r), "delete")))))
+          : [empty(state.recordings.length ? tr`Keine Aufnahme passt dazu.` : tr`Noch keine Aufnahmen. Aufgezeichnet werden nur die Hotline und die Voicemail.`)]), more(found.length) || "");
         playing();
       };
     },
@@ -331,9 +337,9 @@
   // ---- Anrufdetails ----
   const SVG = "http://www.w3.org/2000/svg";
   function s(tag, props = {}, ...children) { const el = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(props)) if (v !== undefined) el.setAttribute(k, v); el.append(...children); return el; }
-  const LANE = 76, TOP = 34, HALF = 25, KINDS = { ansage: "Ansage", musik: "Musik", spot: "Spot" };
-  const clockAt = (zero, t) => new Date((zero + t) * 1000).toLocaleTimeString("de-DE");
-  const unit = (v, u) => v === null || v === undefined ? "Nicht gemessen" : `${v.toLocaleString("de-DE")} ${u}`;
+  const LANE = 76, TOP = 34, HALF = 25, KINDS = { ansage: tr`Ansage`, musik: tr`Musik`, spot: "Spot" };
+  const clockAt = (zero, t) => new Date((zero + t) * 1000).toLocaleTimeString(LOCALE);
+  const unit = (v, u) => v === null || v === undefined ? tr`Nicht gemessen` : `${v.toLocaleString(LOCALE)} ${u}`;
   const cell = (title, value, hint) => h("div", {}, h("dl", {}, h("dt", {}, title), h("dd", { class: "num" }, value), hint && h("small", {}, hint)));
   const facts = (rows) => h("dl", { class: "facts" }, rows.filter((r) => r && r[1] !== "" && r[1] !== null).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
   function wave(levels, x, step, mid, cls) {
@@ -356,7 +362,7 @@
     listenId = id; listenStop = () => { abort.abort(); context.close(); };
     try {
       const response = await fetch(`/api/live/audio/${id}`, { signal: abort.signal });
-      if (!response.ok) throw new Error("kein Ton");
+      if (!response.ok) throw new Error(tr`kein Ton`);
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let next = 0, rate = 16000, text = "";
       for (;;) {
@@ -378,7 +384,7 @@
           source.start(next); next += buffer.duration;
         }
       }
-    } catch (err) { if (err.name !== "AbortError") toast("Mithören ist gerade nicht möglich."); }
+    } catch (err) { if (err.name !== "AbortError") toast(tr`Mithören ist gerade nicht möglich.`); }
     if (listenId === id && !abort.signal.aborted) { hush(); update(); }
   }
   function livePage(root) {
@@ -388,9 +394,9 @@
       known = data.calls;
       const detail = data.detail;
       if (chosen && detail && !detail.call.live && !finished) { finished = true; refresh(); } // die neue Aufnahme nachladen
-      if (!detail) { chosen = ""; body.classList.remove("fit"); tabs.replaceChildren(); body.replaceChildren(head("Live"), h("section", { class: "panel" }, empty("Gerade wird nicht telefoniert. Sobald ein Anruf kommt, erscheint er hier von selbst."))); return; }
+      if (!detail) { chosen = ""; body.classList.remove("fit"); tabs.replaceChildren(); body.replaceChildren(head("Live"), h("section", { class: "panel" }, empty(tr`Gerade wird nicht telefoniert. Sobald ein Anruf kommt, erscheint er hier von selbst.`))); return; }
       chosen = detail.call.id;
-      tabs.replaceChildren(...(known.length > 1 || (finished && known.length) ? [h("div", { class: "segments", role: "group", "aria-label": "Laufende Anrufe" }, known.map((c) => h("button", { type: "button", "aria-pressed": String(c.id === chosen), onclick: () => { hush(); chosen = c.id; finished = false; memory.zoom = 1; load(); } }, member(c.number)?.name || pretty(c.number))))] : []));
+      tabs.replaceChildren(...(known.length > 1 || (finished && known.length) ? [h("div", { class: "segments", role: "group", "aria-label": tr`Laufende Anrufe` }, known.map((c) => h("button", { type: "button", "aria-pressed": String(c.id === chosen), onclick: () => { hush(); chosen = c.id; finished = false; memory.zoom = 1; load(); } }, member(c.number)?.name || pretty(c.number))))] : []));
       const scroll = scrollY; buildCall(body, detail, memory, finished ? "ended" : "live"); scrollTo(0, scroll);
     };
     const load = async () => {
@@ -399,16 +405,16 @@
       catch (err) { if (!gone) { offline.textContent = err.message; offline.hidden = false; } }
       busy = false;
     };
-    root.append(tabs, body); body.append(head("Live"), empty("Wird geladen …"));
+    root.append(tabs, body); body.append(head("Live"), empty(tr`Wird geladen …`));
     const timer = setInterval(() => { if (!document.hidden && !finished) load(); else if (finished && !document.hidden) request("/api/live").then((d) => { if (!gone && JSON.stringify(d.calls) !== JSON.stringify(known)) { known = d.calls; if (known.length) { chosen = known[0].id; finished = false; memory.zoom = 1; load(); } } }).catch(() => {}); }, 2000);
     leave = () => { gone = true; clearInterval(timer); memory.stop?.(); hush(); document.querySelector(".tip")?.remove(); };
     load(); update = () => { if (state && !chosen) load(); };
   }
-  const crumbs = (text) => h("nav", { class: "crumbs", "aria-label": "Pfad" }, h("a", { href: "/calls/" }, "Anrufe"), h("span", { "aria-hidden": "true" }, "›"), h("span", {}, text));
+  const crumbs = (text) => h("nav", { class: "crumbs", "aria-label": tr`Pfad` }, h("a", { href: "/calls/" }, tr`Anrufe`), h("span", { "aria-hidden": "true" }, "›"), h("span", {}, text));
   function callPage(root, id) {
-    root.append(h("p", { class: "empty" }, "Anruf wird geladen …"));
+    root.append(h("p", { class: "empty" }, tr`Anruf wird geladen …`));
     let gone = false; const memory = { zoom: 1 }; leave = () => { gone = true; memory.stop?.(); document.querySelector(".tip")?.remove(); };
-    Promise.all([request(`/api/calls/${encodeURIComponent(id)}`), firstLoad]).then(([data]) => { if (!gone) { buildCall(root, data, memory); enter(); } }).catch((err) => { if (!gone) root.replaceChildren(crumbs("Anruf"), h("h1", { tabindex: -1 }, "Anruf"), empty(err.message)); });
+    Promise.all([request(`/api/calls/${encodeURIComponent(id)}`), firstLoad]).then(([data]) => { if (!gone) { buildCall(root, data, memory); enter(); } }).catch((err) => { if (!gone) root.replaceChildren(crumbs(tr`Anruf`), h("h1", { tabindex: -1 }, tr`Anruf`), empty(err.message)); });
   }
   function buildCall(root, { call, flow }, memory, mode = "") {
       root.classList.add("fit");
@@ -419,43 +425,43 @@
       const rec = flow?.record?.exists ? state?.recordings?.find((r) => r.file === flow.record.file) || { file: flow.record.file, number: call.number, start: call.start, seconds: 0 } : null;
       update = () => {
         if (!state) return;
-        const k = known(); title.textContent = who(); trail.replaceChildren(mode ? h("p", { class: "crumbs" }, h("span", { class: `lamp ${live ? "live" : "off"}` }), live ? "Laufender Anruf" : "Anruf beendet") : crumbs(`${who()}, ${day(start)} ${time(start)}`)); document.title = `${live ? "Live: " : ""}${who()} · ${BRAND}`;
-        const put = (list) => k?.list !== list && call.number && h("button", { type: "button", class: "btn", onclick: () => putOn(call.number, list) }, icon(list === "whitelist" ? "check" : "block"), `Auf ${NAMES[list]}`);
-        actions.replaceChildren(...[k && h("span", { class: `badge ${k.list}` }, `Aktuell auf ${NAMES[k.list]}`), put("whitelist"), put("blacklist"), k && h("button", { type: "button", class: "btn", title: `Von der ${NAMES[k.list]} löschen`, onclick: () => removeEntry(k) }, icon("unlist"), "Von Liste löschen"), rec && recordingButton(rec),
-          live && flow?.record && h("button", { type: "button", class: "primary", "aria-pressed": String(listenId === call.id), onclick: (e) => { if (listenId === call.id) { hush(); update(); return; } stop(); listen(call.id); update(); } }, icon(listenId === call.id ? "stop" : "play"), listenId === call.id ? "Mithören beenden" : "Mithören")].filter(Boolean)); playing();
+        const k = known(); title.textContent = who(); trail.replaceChildren(mode ? h("p", { class: "crumbs" }, h("span", { class: `lamp ${live ? "live" : "off"}` }), live ? tr`Laufender Anruf` : tr`Anruf beendet`) : crumbs(`${who()}, ${day(start)} ${time(start)}`)); document.title = `${live ? "Live: " : ""}${who()} · ${BRAND}`;
+        const put = (list) => k?.list !== list && call.number && h("button", { type: "button", class: "btn", onclick: () => putOn(call.number, list) }, icon(list === "whitelist" ? "check" : "block"), tr`Auf ${NAMES[list]}`);
+        actions.replaceChildren(...[k && h("span", { class: `badge ${k.list}` }, tr`Aktuell auf ${NAMES[k.list]}`), put("whitelist"), put("blacklist"), k && h("button", { type: "button", class: "btn", title: tr`Von der ${NAMES[k.list]} löschen`, onclick: () => removeEntry(k) }, icon("unlist"), tr`Von Liste löschen`), rec && recordingButton(rec),
+          live && flow?.record && h("button", { type: "button", class: "primary", "aria-pressed": String(listenId === call.id), onclick: (e) => { if (listenId === call.id) { hush(); update(); return; } stop(); listen(call.id); update(); } }, icon(listenId === call.id ? "stop" : "play"), listenId === call.id ? tr`Mithören beenden` : tr`Mithören`)].filter(Boolean)); playing();
       };
       update();
       const loss = (q) => q && (q.lossIn === null && q.lossOut === null ? null : Math.max(q.lossIn ?? 0, q.lossOut ?? 0)), q = call.quality[0];
-      const enders = { anrufer: "Anrufer", telefon: "Haustelefon", anlage: "Telefonanlage" };
-      const phase = () => { const seg = flow.heard[flow.heard.length - 1], open = (l) => l.some(([a, b]) => b >= flow.end - 0.01); return open(flow.talks) ? "Im Gespräch" : open(flow.rings) ? "Es klingelt" : seg && seg.end >= flow.end - 0.3 ? KINDS[seg.kind] : flow.record?.voicemail ? "Spricht auf die Voicemail" : isHotline(call) ? "Wartet auf Eingabe" : "Wird verbunden"; };
+      const enders = { anrufer: tr`Anrufer`, telefon: tr`Haustelefon`, anlage: tr`Telefonanlage` };
+      const phase = () => { const seg = flow.heard[flow.heard.length - 1], open = (l) => l.some(([a, b]) => b >= flow.end - 0.01); return open(flow.talks) ? tr`Im Gespräch` : open(flow.rings) ? tr`Es klingelt` : seg && seg.end >= flow.end - 0.3 ? KINDS[seg.kind] : flow.record?.voicemail ? tr`Spricht auf die Voicemail` : isHotline(call) ? tr`Wartet auf Eingabe` : tr`Wird verbunden`; };
       const spots = flow ? flow.heard.filter((x) => x.kind === "spot").length : 0;
-      root.append(h("div", { class: "status five" }, cell("Dauer", clock(flow ? flow.end : call.seconds), `${time(start)} Uhr`),
-        (call.voicemail || flow?.record?.voicemail || (flowOf(call).voicemail && !flowOf(call).ring)) && !flow?.rings.length ? cell("Nachricht", flow?.record ? clock(Math.max(0, flow.end - flow.record.start)) : "–", flow?.record ? live ? "wird aufgenommen" : "ab dem Signalton" : "keine hinterlassen") :
-        isHotline(call) ? cell("Gehörte Spots", spots, "während des Anrufs") : cell("Bis zum Abheben", flow?.talks.length ? clock(flow.talks[0][0]) : "–", flow?.talks.length ? `Gespräch ${clock(flow.talks[0][1] - flow.talks[0][0])}` : live ? "Noch nicht abgehoben" : text),
-        cell("Paketverlust", loss(q) === null || !q ? "–" : `${loss(q).toLocaleString("de-DE")} %`, q ? "Leitung zum Anrufer" : live ? "Nach dem Anruf" : "Nicht gemessen"), cell("Jitter", q ? `${q.jitter.toLocaleString("de-DE")} ms` : "–", q ? "Leitung zum Anrufer" : live ? "Nach dem Anruf" : "Nicht gemessen"),
-        live ? cell("Zustand", phase()) : cell("Aufgelegt von", enders[flow?.hangup] || "–", flow ? clockAt(flow.zero, flow.end) : "")));
+      root.append(h("div", { class: "status five" }, cell(tr`Dauer`, clock(flow ? flow.end : call.seconds), tr`${time(start)} Uhr`),
+        (call.voicemail || flow?.record?.voicemail || (flowOf(call).voicemail && !flowOf(call).ring)) && !flow?.rings.length ? cell(tr`Nachricht`, flow?.record ? clock(Math.max(0, flow.end - flow.record.start)) : "–", flow?.record ? live ? tr`wird aufgenommen` : tr`ab dem Signalton` : tr`keine hinterlassen`) :
+        isHotline(call) ? cell(tr`Gehörte Spots`, spots, tr`während des Anrufs`) : cell(tr`Bis zum Abheben`, flow?.talks.length ? clock(flow.talks[0][0]) : "–", flow?.talks.length ? tr`Gespräch ${clock(flow.talks[0][1] - flow.talks[0][0])}` : live ? tr`Noch nicht abgehoben` : text),
+        cell(tr`Paketverlust`, loss(q) === null || !q ? "–" : `${loss(q).toLocaleString(LOCALE)} %`, q ? tr`Leitung zum Anrufer` : live ? tr`Nach dem Anruf` : tr`Nicht gemessen`), cell("Jitter", q ? `${q.jitter.toLocaleString(LOCALE)} ms` : "–", q ? tr`Leitung zum Anrufer` : live ? tr`Nach dem Anruf` : tr`Nicht gemessen`),
+        live ? cell(tr`Zustand`, phase()) : cell(tr`Aufgelegt von`, enders[flow?.hangup] || "–", flow ? clockAt(flow.zero, flow.end) : "")));
       const phoneQ = call.quality[1];
-      const info = h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Anrufdetails")), facts([
-        ["Rufnummer", pretty(call.number)], ["Datum", start.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long", year: "numeric" })], ["Uhrzeit", live ? `Seit ${start.toLocaleTimeString("de-DE")}` : `${start.toLocaleTimeString("de-DE")} bis ${clockAt(call.start, call.seconds)}`],
-        ["Angerufen", lineName(call.line)], ["Liste", NAMES[call.path]], ["Ablauf", flowOf(call).name], ["Ergebnis", live ? "" : text], ["Codec Anrufer", call.codecs[0].toUpperCase() || "Unbekannt"], ["Codec Haustelefon", call.codecs[1].toUpperCase() || "Nicht verbunden"],
-        ["Verlust Haustelefon", phoneQ && loss(phoneQ) !== null ? `${loss(phoneQ).toLocaleString("de-DE")} %` : ""], ["Jitter Haustelefon", phoneQ ? unit(phoneQ.jitter, "ms") : ""],
-        ["Aufzeichnung", flow?.record ? live ? "Läuft" : flow.record.exists ? "Vorhanden" : "Gelöscht" : "Nicht aufgezeichnet"], ["Davor", flow?.record?.before ? "Ebenfalls aufgezeichnet, siehe Aufnahmen" : ""], ["Kennung", call.id]]));
-      if (!flow) { root.append(h("div", { class: "detail" }, h("section", { class: "panel" }, empty("Zu diesem Anruf gibt es keinen aufgezeichneten Ablauf mehr.")), info)); return; }
+      const info = h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Anrufdetails`)), facts([
+        [tr`Rufnummer`, pretty(call.number)], [tr`Datum`, start.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long", year: "numeric" })], [tr`Uhrzeit`, live ? tr`Seit ${start.toLocaleTimeString(LOCALE)}` : tr`${start.toLocaleTimeString(LOCALE)} bis ${clockAt(call.start, call.seconds)}`],
+        [tr`Angerufen`, lineName(call.line)], [tr`Liste`, NAMES[call.path]], [tr`Ablauf`, flowOf(call).name], [tr`Ergebnis`, live ? "" : text], [tr`Codec Anrufer`, call.codecs[0].toUpperCase() || tr`Unbekannt`], [tr`Codec Haustelefon`, call.codecs[1].toUpperCase() || tr`Nicht verbunden`],
+        [tr`Verlust Haustelefon`, phoneQ && loss(phoneQ) !== null ? `${loss(phoneQ).toLocaleString(LOCALE)} %` : ""], [tr`Jitter Haustelefon`, phoneQ ? unit(phoneQ.jitter, "ms") : ""],
+        [tr`Aufzeichnung`, flow?.record ? live ? tr`Läuft` : flow.record.exists ? tr`Vorhanden` : tr`Gelöscht` : tr`Nicht aufgezeichnet`], [tr`Davor`, flow?.record?.before ? tr`Ebenfalls aufgezeichnet, siehe Aufnahmen` : ""], [tr`Kennung`, call.id]]));
+      if (!flow) { root.append(h("div", { class: "detail" }, h("section", { class: "panel" }, empty(tr`Zu diesem Anruf gibt es keinen aufgezeichneten Ablauf mehr.`)), info)); return; }
 
       const voice = speaking(flow), items = [];
-      items.push([0, "", "Anruf", "Anruf kommt an"]);
-      flow.keys.forEach((k) => items.push([k.at, "voice", "Anrufer", k.key === "?" ? "Drückt eine ungültige Taste" : `Drückt die ${k.key}`]));
-      flow.heard.forEach((x) => items.push([x.start, x.kind, KINDS[x.kind], x.label, x.cut ? `${x.text} (abgebrochen)`.trim() : x.text, x.end]));
-      voice.forEach(([a, b]) => items.push([a, "voice", "Anrufer", `Ist zu hören, ${(b - a).toLocaleString("de-DE", { maximumFractionDigits: 1 })} Sekunden`, "", b]));
-      flow.rings.forEach(([a]) => items.push([a, "phone", "Haustelefon", "Beginnt zu klingeln"]));
-      flow.talks.forEach(([a, b]) => { items.push([a, "phone", "Haustelefon", "Hebt ab, Gespräch beginnt"]); });
-      if (flow.record) items.push([flow.record.start, "", "Anlage", flow.record.voicemail ? "Voicemail nimmt auf" : "Aufzeichnung beginnt"]);
-      if (!live) items.push([flow.end, "", "Ende", flow.hangup === "anrufer" ? "Anrufer legt auf" : flow.hangup === "telefon" ? "Am Haustelefon wird aufgelegt" : "Telefonanlage beendet den Anruf"]);
+      items.push([0, "", tr`Anruf`, tr`Anruf kommt an`]);
+      flow.keys.forEach((k) => items.push([k.at, "voice", tr`Anrufer`, k.key === "?" ? tr`Drückt eine ungültige Taste` : tr`Drückt die ${k.key}`]));
+      flow.heard.forEach((x) => items.push([x.start, x.kind, KINDS[x.kind], x.label, x.cut ? tr`${x.text} (abgebrochen)`.trim() : x.text, x.end]));
+      voice.forEach(([a, b]) => items.push([a, "voice", tr`Anrufer`, tr`Ist zu hören, ${(b - a).toLocaleString(LOCALE, { maximumFractionDigits: 1 })} Sekunden`, "", b]));
+      flow.rings.forEach(([a]) => items.push([a, "phone", tr`Haustelefon`, tr`Beginnt zu klingeln`]));
+      flow.talks.forEach(([a, b]) => { items.push([a, "phone", tr`Haustelefon`, tr`Hebt ab, Gespräch beginnt`]); });
+      if (flow.record) items.push([flow.record.start, "", tr`Anlage`, flow.record.voicemail ? tr`Voicemail nimmt auf` : tr`Aufzeichnung beginnt`]);
+      if (!live) items.push([flow.end, "", tr`Ende`, flow.hangup === "anrufer" ? tr`Anrufer legt auf` : flow.hangup === "telefon" ? tr`Am Haustelefon wird aufgelegt` : tr`Telefonanlage beendet den Anruf`]);
       items.sort((a, b) => a[0] - b[0]);
 
       // Zeitachse
       let zoom = memory.zoom, scale = 1, cross, headLine;
-      const scroller = h("div", { class: "scroller", tabindex: 0, role: "img", "aria-label": "Zeitachse des Anrufs. Der Ablauf steht darunter als Liste." }), H = TOP + 3 * LANE + 24;
+      const scroller = h("div", { class: "scroller", tabindex: 0, role: "img", "aria-label": tr`Zeitachse des Anrufs. Der Ablauf steht darunter als Liste.` }), H = TOP + 3 * LANE + 24;
       const mid = (lane) => TOP + lane * LANE + LANE / 2 + 5;
       const recTime = (t) => rec && t >= flow.record.start ? t - flow.record.start : null;
       function draw() {
@@ -485,28 +491,28 @@
       function hover(t, e) {
         const px = 34 + t * scale; cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("visibility", "visible");
         const seg = flow.heard.find((x) => t >= x.start && t < x.end), within = (list) => list.some(([a, b]) => t >= a && t < b), level = flow.record?.voice?.[Math.floor((t - flow.record.start) / flow.step)];
-        const loud = level === undefined || t < flow.record.start ? "Nicht aufgezeichnet" : level < 25 ? "Still" : level < 50 ? "Leise" : level < 75 ? "Normal" : "Laut";
+        const loud = level === undefined || t < flow.record.start ? tr`Nicht aufgezeichnet` : level < 25 ? tr`Still` : level < 50 ? tr`Leise` : level < 75 ? "Normal" : tr`Laut`;
         document.querySelector(".tip")?.remove();
-        const tip = h("div", { class: "tip" }, h("strong", { class: "num" }, `${clockAt(flow.zero, t)} (${clock(t)})`), h("dl", {}, h("dt", {}, "Anrufer hört"), h("dd", {}, seg ? `${KINDS[seg.kind]}: ${seg.label}` : within(flow.talks) ? "Dich" : "Nichts"), h("dt", {}, "Anrufer spricht"), h("dd", {}, loud), h("dt", {}, "Haustelefon"), h("dd", {}, within(flow.rings) ? "Klingelt" : within(flow.talks) ? "Im Gespräch" : "Nicht beteiligt"), recTime(t) !== null && [h("dt", {}, "Klick"), h("dd", {}, "Ab hier abspielen")]));
+        const tip = h("div", { class: "tip" }, h("strong", { class: "num" }, `${clockAt(flow.zero, t)} (${clock(t)})`), h("dl", {}, h("dt", {}, tr`Anrufer hört`), h("dd", {}, seg ? `${KINDS[seg.kind]}: ${seg.label}` : within(flow.talks) ? tr`Dich` : tr`Nichts`), h("dt", {}, tr`Anrufer spricht`), h("dd", {}, loud), h("dt", {}, tr`Haustelefon`), h("dd", {}, within(flow.rings) ? tr`Klingelt` : within(flow.talks) ? tr`Im Gespräch` : tr`Nicht beteiligt`), recTime(t) !== null && [h("dt", {}, tr`Klick`), h("dd", {}, tr`Ab hier abspielen`)]));
         document.body.append(tip); const box = tip.getBoundingClientRect();
         tip.style.left = `${Math.max(8, e.clientX + 16 + box.width > innerWidth ? e.clientX - box.width - 16 : e.clientX + 16)}px`; tip.style.top = `${Math.max(8, Math.min(e.clientY + 16, innerHeight - box.height - 8))}px`;
       }
       const setZoom = (z) => { const center = (scroller.scrollLeft + scroller.clientWidth / 2) / scroller.scrollWidth; zoom = memory.zoom = Math.min(Math.max(z, 1), 16); draw(); scroller.scrollLeft = center * scroller.scrollWidth - scroller.clientWidth / 2; };
-      const minus = h("button", { type: "button", class: "btn", "aria-label": "Verkleinern", title: "Verkleinern", onclick: () => setZoom(zoom / 2) }, "−"), all = h("button", { type: "button", class: "btn", title: "Ganzen Anruf zeigen", onclick: () => setZoom(1) }, "Alles"), plus = h("button", { type: "button", class: "btn", "aria-label": "Vergrößern", title: "Vergrößern", onclick: () => setZoom(zoom * 2) }, "+");
+      const minus = h("button", { type: "button", class: "btn", "aria-label": tr`Verkleinern`, title: tr`Verkleinern`, onclick: () => setZoom(zoom / 2) }, "−"), all = h("button", { type: "button", class: "btn", title: tr`Ganzen Anruf zeigen`, onclick: () => setZoom(1) }, tr`Alles`), plus = h("button", { type: "button", class: "btn", "aria-label": tr`Vergrößern`, title: tr`Vergrößern`, onclick: () => setZoom(zoom * 2) }, "+");
       const zoomer = h("div", { class: "zoom" }, minus, all, plus);
       const laneName = (sign, name) => h("div", {}, icon(sign), h("span", {}, name));
-      const timeline = h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Teilnehmer"), zoomer), h("div", { class: "timeline" }, h("div", { class: "lanes" }, h("div"), laneName("person", who()), laneName("server", "Telefonanlage"), laneName("calls", "Haustelefon"), h("div")), scroller),
-        !flow.record && h("p", { class: "empty" }, live ? "Keine Aufzeichnung: Die Stimmen der Teilnehmer sind nicht als Kurve zu sehen." : "Dieser Anruf wurde nicht aufgezeichnet. Die Stimmen der Teilnehmer sind deshalb nicht als Kurve zu sehen."));
+      const timeline = h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Teilnehmer`), zoomer), h("div", { class: "timeline" }, h("div", { class: "lanes" }, h("div"), laneName("person", who()), laneName("server", tr`Telefonanlage`), laneName("calls", tr`Haustelefon`), h("div")), scroller),
+        !flow.record && h("p", { class: "empty" }, live ? tr`Keine Aufzeichnung: Die Stimmen der Teilnehmer sind nicht als Kurve zu sehen.` : tr`Dieser Anruf wurde nicht aufgezeichnet. Die Stimmen der Teilnehmer sind deshalb nicht als Kurve zu sehen.`));
       const list = h("ol", { class: "flow" }, items.map(([t, kind, group, name, more]) => { const jumpTo = recTime(t), body = [h("span", { class: "num dim" }, clockAt(flow.zero, t)), h("span", { class: `kind ${kind}` }, group), h("div", { class: "what" }, name, more ? h("p", {}, more) : null)];
-        return h("li", {}, jumpTo === null ? h("div", { class: "step" }, body) : h("button", { type: "button", title: "Ab hier abspielen", onclick: () => play(rec, jumpTo) }, body)); }));
-      const flowBox = h("div", { class: "flow-box", tabindex: 0, role: "region", "aria-label": "Ablauf des Anrufs" }, list);
+        return h("li", {}, jumpTo === null ? h("div", { class: "step" }, body) : h("button", { type: "button", title: tr`Ab hier abspielen`, onclick: () => play(rec, jumpTo) }, body)); }));
+      const flowBox = h("div", { class: "flow-box", tabindex: 0, role: "region", "aria-label": tr`Ablauf des Anrufs` }, list);
       // Wer selbst blaettert, wird ein paar Sekunden lang nicht von der Wiedergabe weggezogen
       let browsed = 0, shownRow = -1;
       for (const e of ["wheel", "touchmove", "pointerdown", "keydown"]) flowBox.addEventListener(e, () => { browsed = Date.now(); }, { passive: true });
       flowBox.addEventListener("scroll", () => { memory.flowTop = flowBox.scrollTop; memory.flowEnd = flowBox.scrollTop + flowBox.clientHeight >= flowBox.scrollHeight - 30; });
       const mark = (cls) => s("svg", { viewBox: "0 0 30 18" }, wave([25, 40, 48, 36, 46, 30, 42, 34, 25], 1, 3.1, 9, cls)), stroke = (cls) => { const g = s("svg", { viewBox: "0 0 30 18", class: "chart" }, s("line", { class: cls, x1: 0, x2: 30, y1: 9, y2: 9 })); return g; };
-      const legend = h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Diagrammlegende")), h("ul", { class: "legend" }, [["voice", "Stimme des Anrufers"], ["ansage", "Ansage"], ["musik", "Musik"], ["spot", "Spot"]].map(([c, n]) => h("li", {}, mark(c), n)), [["ring", "Haustelefon klingelt"], ["solid", "Gespräch"], ["dots", "Kein Ton oder nicht aufgezeichnet"]].map(([c, n]) => h("li", {}, stroke(c), n))));
-      root.append(h("div", { class: "detail" }, h("div", { class: "stack" }, timeline, h("section", { class: "panel flow-panel" }, h("header", {}, h("h2", {}, "Ablauf"), rec && h("span", { class: "dim" }, "Anklicken spielt ab dieser Stelle")), flowBox)), h("div", { class: "stack" }, info, legend)));
+      const legend = h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Diagrammlegende`)), h("ul", { class: "legend" }, [["voice", tr`Stimme des Anrufers`], ["ansage", tr`Ansage`], ["musik", tr`Musik`], ["spot", "Spot"]].map(([c, n]) => h("li", {}, mark(c), n)), [["ring", tr`Haustelefon klingelt`], ["solid", tr`Gespräch`], ["dots", tr`Kein Ton oder nicht aufgezeichnet`]].map(([c, n]) => h("li", {}, stroke(c), n))));
+      root.append(h("div", { class: "detail" }, h("div", { class: "stack" }, timeline, h("section", { class: "panel flow-panel" }, h("header", {}, h("h2", {}, tr`Ablauf`), rec && h("span", { class: "dim" }, tr`Anklicken spielt ab dieser Stelle`)), flowBox)), h("div", { class: "stack" }, info, legend)));
       follow = () => {
         const on = rec && current?.file === rec.file, t = on ? audio.currentTime + flow.record.start : -1;
         if (headLine) { const px = 34 + t * scale; headLine.setAttribute("x1", px); headLine.setAttribute("x2", px); headLine.setAttribute("visibility", on ? "visible" : "hidden"); }
@@ -523,12 +529,12 @@
   }
 
   // ---- Verwaltung ----
-  const EVENTS = { login: "Angemeldet", "login-password": "Passwort", "login-totp": "TOTP-Code", "login-locked": "Anmeldung (gesperrt)", logout: "Abgemeldet", "logout-all": "Überall abgemeldet", "list-change": "Liste geändert", "lists-export": "Listen heruntergeladen", "recording-open": "Aufnahme geöffnet", "recording-delete": "Aufnahme gelöscht", "live-listen": "Mitgehört", "config-draft": "Entwurf gespeichert", "config-discard": "Entwurf verworfen", "config-publish": "Einrichtung veröffentlicht", "config-export": "Einrichtung heruntergeladen", code: "TOTP-Code", "sound-add": "Ansage hinzugefügt", "sound-edit": "Ansage umbenannt", "sound-delete": "Ansage gelöscht", "mail-save": "E-Mail eingestellt", "mail-test": "Testnachricht verschickt", "user-first": "Kerberos eingerichtet", "user-invite": "Benutzer eingeladen", "user-join": "Einladung angenommen", "user-role": "Rolle geändert", "user-remove": "Benutzer entfernt" };
-  const STATES = { ok: "Verbunden", unregistered: "Nicht angemeldet", unreachable: "Fritzbox antwortet nicht", stopped: "Asterisk antwortet nicht" };
+  const EVENTS = { login: tr`Angemeldet`, "login-password": tr`Passwort`, "login-totp": "TOTP-Code", "login-locked": tr`Anmeldung (gesperrt)`, logout: tr`Abgemeldet`, "logout-all": tr`Überall abgemeldet`, "list-change": tr`Liste geändert`, "lists-export": tr`Listen heruntergeladen`, "recording-open": tr`Aufnahme geöffnet`, "recording-delete": tr`Aufnahme gelöscht`, "live-listen": tr`Mitgehört`, "config-draft": tr`Entwurf gespeichert`, "config-discard": tr`Entwurf verworfen`, "config-publish": tr`Einrichtung veröffentlicht`, "config-export": tr`Einrichtung heruntergeladen`, code: "TOTP-Code", "sound-add": tr`Ansage hinzugefügt`, "sound-edit": tr`Ansage umbenannt`, "sound-delete": tr`Ansage gelöscht`, "mail-save": tr`E-Mail eingestellt`, "mail-test": tr`Testnachricht verschickt`, "user-first": tr`Kerberos eingerichtet`, "user-invite": tr`Benutzer eingeladen`, "user-join": tr`Einladung angenommen`, "user-role": tr`Rolle geändert`, "user-remove": tr`Benutzer entfernt` };
+  const STATES = { ok: tr`Verbunden`, unregistered: tr`Nicht angemeldet`, unreachable: tr`Fritzbox antwortet nicht`, stopped: tr`Asterisk antwortet nicht` };
   const span = (sec) => sec < 60 ? `${sec} s` : sec < 3600 ? `${Math.floor(sec / 60)} min` : sec < 86400 ? `${Math.floor(sec / 3600)} h ${Math.floor(sec % 3600 / 60)} min` : `${Math.floor(sec / 86400)} d ${Math.floor(sec % 86400 / 3600)} h`;
   PAGES["/live/"] = livePage;
   PAGES["/admin/"] = (root) => {
-    const body = h("div", { class: "fit admin" }); root.append(head("Verwaltung"), body); body.append(empty("Verbindung wird abgefragt …"));
+    const body = h("div", { class: "fit admin" }); root.append(head(tr`Verwaltung`), body); body.append(empty(tr`Verbindung wird abgefragt …`));
     let gone = false; let first = true; const load = async () => { try { const d = await request("/api/admin"); if (!gone) { redraw(() => fill(d)); if (first) enter(); first = false; } } catch (err) { if (!gone) body.replaceChildren(empty(err.message)); } };
     const timer = setInterval(() => document.hidden || load(), 10000); leave = () => { gone = true; clearInterval(timer); }; load();
     // ---- Benutzer ----
@@ -536,29 +542,29 @@
     const loadPeople = () => request("/api/users").then((d) => { people = d; if (!gone && latest) redraw(() => fill(latest)); }).catch(() => {});
     if (!state || state.me.rights.includes("users")) loadPeople();
     const codeField = () => h("label", {}, "TOTP-Code", h("input", { name: "code", class: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9 ]{6,7}", maxlength: 7, required: true }));
-    const HELP = { verwalter: "darf alles, auch Benutzer und Einrichtung", bedienung: "sieht Anrufe, hört Aufnahmen, pflegt die Listen", ansicht: "sieht nur Anrufe" };
-    const roleField = (role) => h("fieldset", {}, h("legend", {}, "Rolle"), h("div", { class: "checks" }, Object.entries(people.roles).map(([id, text]) => h("label", {}, h("input", { type: "radio", name: "role", value: id, checked: id === role, required: true }), h("span", {}, `${text}, ${HELP[id]}`)))));
+    const HELP = { verwalter: tr`darf alles, auch Benutzer und Einrichtung`, bedienung: tr`sieht Anrufe, hört Aufnahmen, pflegt die Listen`, ansicht: tr`sieht nur Anrufe` };
+    const roleField = (role) => h("fieldset", {}, h("legend", {}, tr`Rolle`), h("div", { class: "checks" }, Object.entries(people.roles).map(([id, text]) => h("label", {}, h("input", { type: "radio", name: "role", value: id, checked: id === role, required: true }), h("span", {}, `${text}, ${HELP[id]}`)))));
     const act = async (action, values) => { const d = await request(`/api/users/${action}`, values); people = d; if (!gone && latest) redraw(() => fill(latest)); return d; };
     function inviteDialog(user) {
-      dialog(user ? `${user.name} neu einladen` : "Benutzer einladen", [
-        h("p", { class: "dim" }, user ? "Das bisherige Passwort und der Schlüssel in der App gelten ab sofort nicht mehr." : "Passwort und Authenticator-App richtet die Person selbst ein."),
-        user ? null : h("label", {}, "Benutzername", h("input", { name: "name", required: true, minlength: 2, maxlength: 32, autocomplete: "off", autocapitalize: "none", spellcheck: "false" })), roleField(user?.role || "bedienung"), codeField()],
+      dialog(user ? tr`${user.name} neu einladen` : tr`Benutzer einladen`, [
+        h("p", { class: "dim" }, user ? tr`Das bisherige Passwort und der Schlüssel in der App gelten ab sofort nicht mehr.` : tr`Passwort und Authenticator-App richtet die Person selbst ein.`),
+        user ? null : h("label", {}, tr`Benutzername`, h("input", { name: "name", required: true, minlength: 2, maxlength: 32, autocomplete: "off", autocapitalize: "none", spellcheck: "false" })), roleField(user?.role || "bedienung"), codeField()],
       async (form) => {
         const values = Object.fromEntries(form), name = user?.name || values.name.trim(), { token } = await act("invite", { ...values, name }), link = `${location.origin}/invite/${token}`;
-        const input = h("input", { readonly: true, value: link, "aria-label": "Einladung", onfocus: (e) => e.target.select() });
-        const box = dialog(`Einladung für ${name}`, [h("p", {}, "Schick diesen Link auf einem sicheren Weg. Er gilt 48 Stunden, funktioniert einmal und wird nicht noch einmal angezeigt."), input,
-          h("button", { type: "button", class: "btn", onclick: () => navigator.clipboard.writeText(link).then(() => toast("Link kopiert"), () => input.select()) }, icon("copy"), "Link kopieren")], async () => {}, { label: "Fertig" });
+        const input = h("input", { readonly: true, value: link, "aria-label": tr`Einladung`, onfocus: (e) => e.target.select() });
+        const box = dialog(tr`Einladung für ${name}`, [h("p", {}, tr`Schick diesen Link auf einem sicheren Weg. Er gilt 48 Stunden, funktioniert einmal und wird nicht noch einmal angezeigt.`), input,
+          h("button", { type: "button", class: "btn", onclick: () => navigator.clipboard.writeText(link).then(() => toast(tr`Link kopiert`), () => input.select()) }, icon("copy"), tr`Link kopieren`)], async () => {}, { label: tr`Fertig` });
         box.querySelector(".buttons .btn").remove();
-      }, { label: "Einladen" });
+      }, { label: tr`Einladen` });
     }
-    const roleDialog = (user) => dialog(`Rolle von ${user.name}`, [roleField(user.role), codeField()], async (form) => { await act("role", { ...Object.fromEntries(form), name: user.name }); toast("Rolle geändert"); });
-    const removeDialog = (user) => dialog(`${user.name} entfernen?`, [h("p", {}, "Der Zugang endet sofort, auch auf angemeldeten Geräten."), codeField()], async (form) => { await act("remove", { code: form.get("code"), name: user.name }); toast(`${user.name} entfernt`); }, { label: "Entfernen", danger: true });
-    const peoplePanel = () => h("section", { class: "panel", "data-right": "users" }, h("header", {}, h("h2", {}, "Benutzer"), iconButton("plus", "Benutzer einladen", () => inviteDialog())), h("ul", { class: "rows items" }, people.users.map((u) => h("li", {},
-      h("div", { class: "who" }, h("strong", {}, u.name), h("span", {}, `${people.roles[u.role]}${u.fixed ? ", aus der .env" : u.state === "aktiv" ? "" : `, ${u.state}`}`)),
-      u.fixed || u.name === state?.me.name ? null : h("div", { class: "tools" }, iconButton("edit", "Rolle ändern", () => roleDialog(u)), iconButton("undo", "Neu einladen, Passwort zurücksetzen", () => inviteDialog(u)), iconButton("trash", "Entfernen", () => removeDialog(u), "delete"))))));
+    const roleDialog = (user) => dialog(tr`Rolle von ${user.name}`, [roleField(user.role), codeField()], async (form) => { await act("role", { ...Object.fromEntries(form), name: user.name }); toast(tr`Rolle geändert`); });
+    const removeDialog = (user) => dialog(tr`${user.name} entfernen?`, [h("p", {}, tr`Der Zugang endet sofort, auch auf angemeldeten Geräten.`), codeField()], async (form) => { await act("remove", { code: form.get("code"), name: user.name }); toast(tr`${user.name} entfernt`); }, { label: tr`Entfernen`, danger: true });
+    const peoplePanel = () => h("section", { class: "panel", "data-right": "users" }, h("header", {}, h("h2", {}, tr`Benutzer`), iconButton("plus", tr`Benutzer einladen`, () => inviteDialog())), h("ul", { class: "rows items" }, people.users.map((u) => h("li", {},
+      h("div", { class: "who" }, h("strong", {}, u.name), h("span", {}, `${people.roles[u.role]}${u.fixed ? tr`, aus der .env` : u.state === "active" ? "" : u.state === "invited" ? tr`, eingeladen` : tr`, Einladung abgelaufen`}`)),
+      u.fixed || u.name === state?.me.name ? null : h("div", { class: "tools" }, iconButton("edit", tr`Rolle ändern`, () => roleDialog(u)), iconButton("undo", tr`Neu einladen, Passwort zurücksetzen`, () => inviteDialog(u)), iconButton("trash", tr`Entfernen`, () => removeDialog(u), "delete"))))));
     function history(d) {
       const W = Math.max(300, Math.min(1000, (body.querySelector(".history")?.clientWidth || body.clientWidth) - 34)), HH = 150, steps = W > 520 ? 4 : 2, now = Date.now() / 1000, from = Math.max(d.since, now - 86400), total = Math.max(now - from, 600), x = (t) => 44 + (t - from) / total * (W - 54);
-      const pts = d.samples.filter((p) => p[0] >= from), top = Math.max(5, ...pts.map((p) => p[2] || 0)) * 1.2, y = (v) => 118 - v / top * 100, svg = s("svg", { viewBox: `0 0 ${W} ${HH}`, class: "chart", role: "img", "aria-label": "Verlauf der Antwortzeit" });
+      const pts = d.samples.filter((p) => p[0] >= from), top = Math.max(5, ...pts.map((p) => p[2] || 0)) * 1.2, y = (v) => 118 - v / top * 100, svg = s("svg", { viewBox: `0 0 ${W} ${HH}`, class: "chart", role: "img", "aria-label": tr`Verlauf der Antwortzeit` });
       for (const v of [0, top / 2, top]) { const l = s("text", { x: 38, y: y(v) + 4, "text-anchor": "end" }); l.textContent = Math.round(v); svg.append(s("line", { class: "grid", x1: 44, x2: W - 10, y1: y(v), y2: y(v) }), l); }
       for (let i = 0; i <= steps; i++) { const t = from + total * i / steps, l = s("text", { x: x(t), y: 142, "text-anchor": i === 0 ? "start" : i === steps ? "end" : "middle" }); l.textContent = time(new Date(t * 1000)); svg.append(l); }
       let path = "", pen = false; const w = Math.max(d.every / total * (W - 54), 2);
@@ -571,18 +577,18 @@
       const bad = d.samples.filter((p) => p[1] !== "ok").length, share = d.samples.length ? 100 - bad / d.samples.length * 100 : 0;
       const table = (heads, rows, name) => h("div", { class: "table-wrap", ...(name ? { "data-scroll": name, tabindex: 0, role: "region", "aria-label": name } : {}) }, h("table", {}, h("thead", {}, h("tr", {}, heads.map((x) => h("th", { scope: "col" }, x)))), h("tbody", {}, rows.map((row) => h("tr", {}, row.map((x) => h("td", {}, x)))))));
       body.replaceChildren(
-        h("div", { class: "status" }, h("div", {}, h("dl", {}, h("dt", {}, "Verbindung zur Fritzbox"), h("dd", { class: "line" }, lamp(ok), STATES[!d.running ? "stopped" : !d.registered ? "unregistered" : d.reachable === false ? "unreachable" : "ok"]))),
-          cell("Antwortzeit", d.rtt === null ? "–" : `${d.rtt.toLocaleString("de-DE")} ms`), cell("Aktive Anrufe", d.active), cell("Verfügbar", `${(Math.floor(share * 10) / 10).toLocaleString("de-DE")} %`)),
+        h("div", { class: "status" }, h("div", {}, h("dl", {}, h("dt", {}, tr`Verbindung zur Fritzbox`), h("dd", { class: "line" }, lamp(ok), STATES[!d.running ? "stopped" : !d.registered ? "unregistered" : d.reachable === false ? "unreachable" : "ok"]))),
+          cell(tr`Antwortzeit`, d.rtt === null ? "–" : `${d.rtt.toLocaleString(LOCALE)} ms`), cell(tr`Aktive Anrufe`, d.active), cell(tr`Verfügbar`, `${(Math.floor(share * 10) / 10).toLocaleString(LOCALE)} %`)),
         h("div", { class: "detail" }, h("div", { class: "stack" },
-          h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Antwortzeit in Millisekunden"), h("span", { class: "dim" }, `Seit ${day(new Date(d.since * 1000))}, ${time(new Date(d.since * 1000))}, höchstens 24 Stunden`)), h("div", { class: "history" }, history(d))),
+          h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Antwortzeit in Millisekunden`), h("span", { class: "dim" }, tr`Seit ${day(new Date(d.since * 1000))}, ${time(new Date(d.since * 1000))}, höchstens 24 Stunden`)), h("div", { class: "history" }, history(d))),
           h("div", { class: "pair" },
-          h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Aktive Kanäle")), d.channels.length ? table(["Dauer", "Codec", "Empfangen", "Verloren", "Gesendet", "Verloren", "Jitter"], d.channels.map((c) => [c.up, c.codec.toUpperCase(), c.received, c.lost, c.sent, c.lostOut, `${c.jitter.toLocaleString("de-DE")} ms`])) : empty("Gerade wird nicht telefoniert.")),
-          h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Zustandswechsel")), table(["Zeit", "Zustand"], d.changes.map((c) => { const t = new Date(c.time * 1000); return [`${day(t)}, ${t.toLocaleTimeString("de-DE")}`, h("span", {}, lamp(c.state === "ok"), " ", STATES[c.state])]; }), "Zustandswechsel"))),
-          h("section", { class: "panel flow-panel" }, h("header", {}, h("h2", {}, "Sicherheitsprotokoll"), h("button", { type: "button", class: "btn", onclick: () => dialog("Überall abmelden?", h("p", {}, "Alle Geräte müssen sich danach neu anmelden, auch dieses."), async () => { await request("/api/logout-all", {}); location.assign("/login"); }, { label: "Überall abmelden", danger: true }) }, icon("logout"), "Überall abmelden")),
-            d.security.audit.length ? table(["Zeit", "Ereignis", "Adresse", "Einzelheiten"], d.security.audit.map((l) => { const t = new Date(l.time); return [`${day(t)}, ${t.toLocaleTimeString("de-DE")}`, h("span", {}, lamp(l.success), " ", `${EVENTS[l.event] || l.event}${l.success ? "" : " abgelehnt"}`), l.client, h("span", { class: "what" }, [l.user && `Benutzer: ${l.user}`, l.target && `Betrifft: ${l.target}`, l.version && `Version ${l.version}`, l.file, l.call, l.removed && `Entfernt: ${l.removed}`, l.added && `Eingetragen: ${l.added}`].filter(Boolean).join(" · "))]; }), "Sicherheitsprotokoll") : empty("Noch keine Einträge."))),
-          h("div", { class: "stack" }, h("section", { class: "panel" }, h("header", {}, h("h2", {}, "PJSIP")), facts([...d.lines.map((l) => [d.lines.length > 1 ? lineName(l.line) || `Anschluss ${l.line}` : "Anmeldung", l.registered ? `Angemeldet${l.expires === null ? "" : `, erneuert in ${l.expires} s`}` : "Nicht angemeldet"]), ["Erreichbar", d.reachable === null ? "Noch nicht gemessen" : d.reachable ? "Ja" : "Nein"], ["Fritzbox", d.server], ["Benutzer", d.user], ["Transport", d.transport], ["Codecs", d.codecs.map((c) => c.toUpperCase()).join(", ")]])),
-            h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Asterisk")), facts([["Version", d.version], ["Läuft seit", d.running ? span(d.uptime) : "Läuft nicht"]])),
-            h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Sicherheit")), facts([["Angemeldete Geräte", String(d.security.sessions)]])), people && peoplePanel())));
+          h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Aktive Kanäle`)), d.channels.length ? table([tr`Dauer`, "Codec", tr`Empfangen`, tr`Verloren`, tr`Gesendet`, tr`Verloren`, "Jitter"], d.channels.map((c) => [c.up, c.codec.toUpperCase(), c.received, c.lost, c.sent, c.lostOut, `${c.jitter.toLocaleString(LOCALE)} ms`])) : empty(tr`Gerade wird nicht telefoniert.`)),
+          h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Zustandswechsel`)), table([tr`Zeit`, tr`Zustand`], d.changes.map((c) => { const t = new Date(c.time * 1000); return [`${day(t)}, ${t.toLocaleTimeString(LOCALE)}`, h("span", {}, lamp(c.state === "ok"), " ", STATES[c.state])]; }), tr`Zustandswechsel`))),
+          h("section", { class: "panel flow-panel" }, h("header", {}, h("h2", {}, tr`Sicherheitsprotokoll`), h("button", { type: "button", class: "btn", onclick: () => dialog(tr`Überall abmelden?`, h("p", {}, tr`Alle Geräte müssen sich danach neu anmelden, auch dieses.`), async () => { await request("/api/logout-all", {}); location.assign("/login"); }, { label: tr`Überall abmelden`, danger: true }) }, icon("logout"), tr`Überall abmelden`)),
+            d.security.audit.length ? table([tr`Zeit`, tr`Ereignis`, tr`Adresse`, tr`Einzelheiten`], d.security.audit.map((l) => { const t = new Date(l.time); return [`${day(t)}, ${t.toLocaleTimeString(LOCALE)}`, h("span", {}, lamp(l.success), " ", `${EVENTS[l.event] || l.event}${l.success ? "" : tr` abgelehnt`}`), l.client, h("span", { class: "what" }, [l.user && tr`Benutzer: ${l.user}`, l.target && tr`Betrifft: ${l.target}`, l.version && `Version ${l.version}`, l.file, l.call, l.removed && tr`Entfernt: ${l.removed}`, l.added && tr`Eingetragen: ${l.added}`].filter(Boolean).join(" · "))]; }), tr`Sicherheitsprotokoll`) : empty(tr`Noch keine Einträge.`))),
+          h("div", { class: "stack" }, h("section", { class: "panel" }, h("header", {}, h("h2", {}, "PJSIP")), facts([...d.lines.map((l) => [d.lines.length > 1 ? lineName(l.line) || tr`Anschluss ${l.line}` : tr`Anmeldung`, l.registered ? tr`Angemeldet${l.expires === null ? "" : tr`, erneuert in ${l.expires} s`}` : tr`Nicht angemeldet`]), [tr`Erreichbar`, d.reachable === null ? tr`Noch nicht gemessen` : d.reachable ? tr`Ja` : tr`Nein`], [tr`Fritzbox`, d.server], [tr`Benutzer`, d.user], ["Transport", d.transport], ["Codecs", d.codecs.map((c) => c.toUpperCase()).join(", ")]])),
+            h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Asterisk")), facts([["Version", d.version], [tr`Läuft seit`, d.running ? span(d.uptime) : tr`Läuft nicht`]])),
+            h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Sicherheit`)), facts([[tr`Angemeldete Geräte`, String(d.security.sessions)]])), people && peoplePanel())));
       body.querySelectorAll("td .lamp").forEach((l) => { l.style.display = "inline-block"; });
     }
   };
@@ -594,62 +600,62 @@
   PAGES["/setup/"] = (root) => {
     const body = h("div", { class: "fit setup" }), file = h("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: () => { const f = file.files[0]; file.value = ""; if (f) importFile(f); } });
     let data = null, gone = false; leave = () => { gone = true; };
-    const create = h("button", { type: "button", class: "primary", disabled: true, onclick: () => newFlow() }, icon("plus"), "Neuer Ablauf");
-    root.append(head("Einrichtung", h("a", { class: "btn", href: "/api/config/export", download: "" }, icon("download"), "Sicherung"),
-      h("button", { type: "button", class: "btn", onclick: () => file.click() }, icon("upload"), "Einlesen"), create, file), body);
-    body.append(empty("Einrichtung wird geladen …"));
+    const create = h("button", { type: "button", class: "primary", disabled: true, onclick: () => newFlow() }, icon("plus"), tr`Neuer Ablauf`);
+    root.append(head(tr`Einrichtung`, h("a", { class: "btn", href: "/api/config/export", download: "" }, icon("download"), tr`Sicherung`),
+      h("button", { type: "button", class: "btn", onclick: () => file.click() }, icon("upload"), tr`Einlesen`), create, file), body);
+    body.append(empty(tr`Einrichtung wird geladen …`));
     request("/api/config").then((d) => { if (!gone) { take(d); enter(); } }).catch((err) => { if (!gone) body.replaceChildren(empty(err.message)); });
     const take = (d) => { data = d; create.disabled = !d.active || now().flows.length >= 30; if (!gone) { redraw(editing ? editor : fill); if (editing) inspect(); } };
     async function send(action, values, message) { take(await request(`/api/config/${action}`, { stamp: data.draft?.stamp || "", ...values })); toast(message); }
-    const saveDraft = (value, note, passwords = {}) => send("draft", { value, note, passwords }, "Entwurf gespeichert. Aktiv wird er erst mit Veröffentlichen.");
+    const saveDraft = (value, note, passwords = {}) => send("draft", { value, note, passwords }, tr`Entwurf gespeichert. Aktiv wird er erst mit Veröffentlichen.`);
 
     async function importFile(f) {
       try {
-        if (f.size > 200 * 1024) throw new Error("Die Datei ist zu groß.");
-        let value; try { value = JSON.parse(await f.text()); } catch { throw new Error("Das ist keine Sicherung von Kerberos."); }
-        replacing(() => saveDraft(value, `Eingelesen aus ${f.name}`.slice(0, 60)));
+        if (f.size > 200 * 1024) throw new Error(tr`Die Datei ist zu groß.`);
+        let value; try { value = JSON.parse(await f.text()); } catch { throw new Error(tr`Das ist keine Sicherung von Kerberos.`); }
+        replacing(() => saveDraft(value, tr`Eingelesen aus ${f.name}`.slice(0, 60)));
       } catch (err) { toast(err.message); }
     }
     // Ein vorhandener Entwurf geht nie ohne Nachfrage verloren
-    const replacing = (action) => data.draft ? dialog("Entwurf ersetzen?", h("p", {}, "Es gibt schon einen Entwurf. Seine Änderungen gehen dabei verloren."), action, { label: "Ersetzen", danger: true }) : action().catch((err) => toast(err.message));
+    const replacing = (action) => data.draft ? dialog(tr`Entwurf ersetzen?`, h("p", {}, tr`Es gibt schon einen Entwurf. Seine Änderungen gehen dabei verloren.`), action, { label: tr`Ersetzen`, danger: true }) : action().catch((err) => toast(err.message));
 
     // Anschluesse und Haustelefone: jede Aenderung landet im Entwurf
     const now = () => structuredClone((data.draft || data.active).config);
     const noteOr = (text) => data.draft?.note || text;
     const field = (label, props, hint) => h("label", {}, label, h("input", { autocomplete: "off", ...props }), hint && h("small", { class: "dim" }, hint));
     function boxDialog() {
-      dialog("Adresse der Fritzbox", field("IP-Adresse", { name: "address", required: true, maxlength: 15, placeholder: "192.168.178.1", value: now().fritzbox }, "In der Fritzbox unter Heimnetz, Netzwerk, Netzwerkeinstellungen."),
-        (form) => saveDraft({ ...now(), fritzbox: form.get("address").trim() }, noteOr("Adresse der Fritzbox geändert")), { label: "Als Entwurf speichern" });
+      dialog(tr`Adresse der Fritzbox`, field(tr`IP-Adresse`, { name: "address", required: true, maxlength: 15, placeholder: "192.168.178.1", value: now().fritzbox }, tr`In der Fritzbox unter Heimnetz, Netzwerk, Netzwerkeinstellungen.`),
+        (form) => saveDraft({ ...now(), fritzbox: form.get("address").trim() }, noteOr(tr`Adresse der Fritzbox geändert`)), { label: tr`Als Entwurf speichern` });
     }
     function lineDialog(line) {
       const config = now(), id = line?.id || [1, 2, 3, 4, 5].find((n) => !config.lines.some((l) => l.id === n));
-      dialog(line ? "Anschluss bearbeiten" : "Anschluss hinzufügen", [
-        h("p", { class: "dim" }, "Jede Rufnummer braucht in der Fritzbox ein eigenes IP-Telefon, das nur auf diese Nummer reagiert."),
-        !config.fritzbox && field("IP-Adresse der Fritzbox", { name: "address", required: true, maxlength: 15, placeholder: "192.168.178.1" }),
-        field("Name", { name: "name", maxlength: 60, placeholder: "Zum Beispiel die Rufnummer", value: line?.name }, "Steht im Anrufverlauf."),
-        field("Benutzername des IP-Telefons", { name: "user", required: true, minlength: 2, maxlength: 32, autocapitalize: "none", spellcheck: "false", value: line?.user }),
-        field("Kennwort des IP-Telefons", { name: "password", type: "password", required: !line?.password, maxlength: 128, autocomplete: "new-password", placeholder: line?.password ? "Leer lassen, um es zu behalten" : undefined }, "Lässt sich später nur ersetzen, nicht mehr anzeigen."),
+      dialog(line ? tr`Anschluss bearbeiten` : tr`Anschluss hinzufügen`, [
+        h("p", { class: "dim" }, tr`Jede Rufnummer braucht in der Fritzbox ein eigenes IP-Telefon, das nur auf diese Nummer reagiert.`),
+        !config.fritzbox && field(tr`IP-Adresse der Fritzbox`, { name: "address", required: true, maxlength: 15, placeholder: "192.168.178.1" }),
+        field("Name", { name: "name", maxlength: 60, placeholder: tr`Zum Beispiel die Rufnummer`, value: line?.name }, tr`Steht im Anrufverlauf.`),
+        field(tr`Benutzername des IP-Telefons`, { name: "user", required: true, minlength: 2, maxlength: 32, autocapitalize: "none", spellcheck: "false", value: line?.user }),
+        field(tr`Kennwort des IP-Telefons`, { name: "password", type: "password", required: !line?.password, maxlength: 128, autocomplete: "new-password", placeholder: line?.password ? tr`Leer lassen, um es zu behalten` : undefined }, tr`Lässt sich später nur ersetzen, nicht mehr anzeigen.`),
       ], (form) => {
         const entry = { id, name: form.get("name").trim().replace(/\s+/g, " "), user: form.get("user").trim(), password: line?.password || "" }, password = form.get("password");
         config.lines = [...config.lines.filter((l) => l.id !== id), entry].sort((a, b) => a.id - b.id);
         if (form.get("address")) config.fritzbox = form.get("address").trim();
-        return saveDraft(config, noteOr(line ? "Anschluss geändert" : "Anschluss hinzugefügt"), password ? { [id]: password } : {});
-      }, { label: "Als Entwurf speichern" });
+        return saveDraft(config, noteOr(line ? tr`Anschluss geändert` : tr`Anschluss hinzugefügt`), password ? { [id]: password } : {});
+      }, { label: tr`Als Entwurf speichern` });
     }
     function phoneDialog(phone) {
-      dialog(phone ? "Haustelefon bearbeiten" : "Haustelefon hinzufügen", [
+      dialog(phone ? tr`Haustelefon bearbeiten` : tr`Haustelefon hinzufügen`, [
         field("Name", { name: "name", required: true, maxlength: 60, value: phone?.name }),
-        field("Interne Nummer", { name: "number", required: true, maxlength: 5, pattern: "\\*\\*[1-689][0-9]{0,2}", title: "Zum Beispiel **610", placeholder: "**610", value: phone?.number }, "In der Fritzbox unter Telefonie, Telefoniegeräte."),
+        field(tr`Interne Nummer`, { name: "number", required: true, maxlength: 5, pattern: "\\*\\*[1-689][0-9]{0,2}", title: tr`Zum Beispiel **610`, placeholder: "**610", value: phone?.number }, tr`In der Fritzbox unter Telefonie, Telefoniegeräte.`),
       ], (form) => {
         const entry = { id: phone?.id || `t${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), number: form.get("number").trim() };
         const config = now();
         config.phones = phone ? config.phones.map((p) => p.id === phone.id ? entry : p) : [...config.phones, entry];
-        return saveDraft(config, noteOr(phone ? "Haustelefon geändert" : "Haustelefon hinzugefügt"));
-      }, { label: "Als Entwurf speichern" });
+        return saveDraft(config, noteOr(phone ? tr`Haustelefon geändert` : tr`Haustelefon hinzugefügt`));
+      }, { label: tr`Als Entwurf speichern` });
     }
     const drop = (key, item, note) => { const config = now();
       const by = { lines: "line", times: "time" }[key], users = by ? usedIn(config, (s) => s.type === "switch" && s.by === by && s.ways.some((w) => w.when === String(item.id))) : [];
-      if (users.length) return toast(`Wird noch in einer Weiche benutzt: ${users.join(", ")}.`);
+      if (users.length) return toast(tr`Wird noch in einer Weiche benutzt: ${users.join(", ")}.`);
        config[key] = config[key].filter((x) => x.id !== item.id);
       if (key === "lines") delete config.routes[item.id];
       if (key === "times") for (const rule of Object.values(config.routes)) for (const choice of Object.values(rule)) delete choice[item.id];
@@ -657,78 +663,78 @@
     const item = (name, text, ...tools) => h("li", {}, h("div", { class: "who" }, h("strong", {}, name), h("span", {}, text)), h("div", { class: "tools" }, tools));
     function linesPanel() {
       const config = now();
-      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Anschlüsse"), config.lines.length < 5 && iconButton("plus", "Anschluss hinzufügen", () => lineDialog())), h("ul", { class: "rows items" },
-        item("Fritzbox", config.fritzbox || "Noch nicht eingetragen", iconButton("edit", "Adresse der Fritzbox ändern", boxDialog)),
-        config.lines.map((l) => item(l.name || `Anschluss ${l.id}`, `Benutzer ${l.user}`, iconButton("edit", "Anschluss bearbeiten", () => lineDialog(l)), iconButton("trash", "Anschluss entfernen", () => drop("lines", l, "Anschluss entfernt"), "delete")))),
-        config.lines.length ? null : empty("Ohne Anschluss kommen keine Anrufe an."));
+      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Anschlüsse`), config.lines.length < 5 && iconButton("plus", tr`Anschluss hinzufügen`, () => lineDialog())), h("ul", { class: "rows items" },
+        item(tr`Fritzbox`, config.fritzbox || tr`Noch nicht eingetragen`, iconButton("edit", tr`Adresse der Fritzbox ändern`, boxDialog)),
+        config.lines.map((l) => item(l.name || tr`Anschluss ${l.id}`, tr`Benutzer ${l.user}`, iconButton("edit", tr`Anschluss bearbeiten`, () => lineDialog(l)), iconButton("trash", tr`Anschluss entfernen`, () => drop("lines", l, tr`Anschluss entfernt`), "delete")))),
+        config.lines.length ? null : empty(tr`Ohne Anschluss kommen keine Anrufe an.`));
     }
     // ---- Regeln: je Anschluss und Liste ein Ablauf, zu bestimmten Zeiten ein anderer ----
-    const CALLERS = { whitelist: "Whitelist", blacklist: "Blacklist", unbekannt: "Alle anderen" };
-    const ruleName = (config, key) => key === "default" ? Object.keys(config.routes).length > 1 ? "Alle übrigen Nummern" : "Alle Nummern" : config.lines.find((l) => String(l.id) === key)?.name || `Anschluss ${key}`;
+    const CALLERS = { whitelist: "Whitelist", blacklist: "Blacklist", unbekannt: tr`Alle anderen` };
+    const ruleName = (config, key) => key === "default" ? Object.keys(config.routes).length > 1 ? tr`Alle übrigen Nummern` : tr`Alle Nummern` : config.lines.find((l) => String(l.id) === key)?.name || tr`Anschluss ${key}`;
     const without = (config) => config.lines.filter((l) => !config.routes[l.id]);
     function ruleDialog(key) {
       const config = now(), rule = config.routes[key] || config.routes.default, names = config.flows.map((f) => [f.id, f.name]);
-      const choose = (list, time) => h("select", { name: `${list} ${time}`, "aria-label": `${CALLERS[list]}, ${time ? config.times.find((t) => t.id === time).name : "sonst"}` }, [...(time ? [["", "Wie sonst"]] : []), ...names].map(([id, text]) => h("option", { value: id, selected: id === (rule[list][time] || "") }, text)));
-      dialog(key ? `Regel für: ${ruleName(config, key)}` : "Eigene Regel für eine Nummer", [
-        !key && h("label", {}, "Nummer", h("select", { name: "line" }, without(config).map((l) => h("option", { value: l.id }, l.name || `Anschluss ${l.id}`)))),
+      const choose = (list, time) => h("select", { name: `${list} ${time}`, "aria-label": `${CALLERS[list]}, ${time ? config.times.find((t) => t.id === time).name : tr`Sonst`}` }, [...(time ? [["", tr`Wie sonst`]] : []), ...names].map(([id, text]) => h("option", { value: id, selected: id === (rule[list][time] || "") }, text)));
+      dialog(key ? tr`Regel für: ${ruleName(config, key)}` : tr`Eigene Regel für eine Nummer`, [
+        !key && h("label", {}, tr`Nummer`, h("select", { name: "line" }, without(config).map((l) => h("option", { value: l.id }, l.name || tr`Anschluss ${l.id}`)))),
         Object.entries(CALLERS).map(([list, text]) => h("fieldset", { class: "choices" }, h("legend", {}, text),
-          config.times.map((t) => h("label", {}, t.name, choose(list, t.id))), h("label", {}, config.times.length ? "Sonst" : "Ablauf", choose(list, "")))),
+          config.times.map((t) => h("label", {}, t.name, choose(list, t.id))), h("label", {}, config.times.length ? tr`Sonst` : tr`Ablauf`, choose(list, "")))),
       ], (form) => {
         const rules = {};
         for (const list of Object.keys(CALLERS)) { rules[list] = {}; for (const time of ["", ...config.times.map((t) => t.id)]) { const flow = form.get(`${list} ${time}`); if (flow) rules[list][time] = flow; } }
         config.routes[key || form.get("line")] = rules;
-        return saveDraft(config, noteOr("Zuordnung geändert"));
-      }, { label: "Als Entwurf speichern" }).classList.add("wide");
+        return saveDraft(config, noteOr(tr`Zuordnung geändert`));
+      }, { label: tr`Als Entwurf speichern` }).classList.add("wide");
     }
     function rulesPanel() {
       const config = now(), flow = Object.fromEntries(config.flows.map((f) => [f.id, f.name])), keys = ["default", ...Object.keys(config.routes).filter((k) => k !== "default")];
-      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Wer erlebt was"), without(config).length && config.lines.length > 1 ? h("button", { type: "button", class: "btn", onclick: () => ruleDialog() }, icon("plus"), "Regel für eine Nummer") : null),
-        keys.map((key) => h("div", { class: "rule" }, h("div", { class: "rule-head" }, h("strong", {}, ruleName(config, key)), h("div", { class: "tools" }, iconButton("edit", "Regel bearbeiten", () => ruleDialog(key)),
-          key !== "default" && iconButton("trash", "Eigene Regel entfernen", () => { const next = now(); delete next.routes[key]; saveDraft(next, noteOr("Zuordnung geändert")).catch((err) => toast(err.message)); }, "delete"))),
-        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Anrufer", ...config.times.map((t) => t.name), config.times.length ? "Sonst" : "Ablauf"].map((x) => h("th", { scope: "col" }, x)))),
-          h("tbody", {}, Object.entries(CALLERS).map(([list, text]) => h("tr", {}, h("td", {}, text), config.times.map((t) => h("td", {}, config.routes[key][list][t.id] ? flow[config.routes[key][list][t.id]] : h("span", { class: "dim" }, "Wie sonst"))), h("td", {}, flow[config.routes[key][list][""]])))))))));
+      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Wer erlebt was`), without(config).length && config.lines.length > 1 ? h("button", { type: "button", class: "btn", onclick: () => ruleDialog() }, icon("plus"), tr`Regel für eine Nummer`) : null),
+        keys.map((key) => h("div", { class: "rule" }, h("div", { class: "rule-head" }, h("strong", {}, ruleName(config, key)), h("div", { class: "tools" }, iconButton("edit", tr`Regel bearbeiten`, () => ruleDialog(key)),
+          key !== "default" && iconButton("trash", tr`Eigene Regel entfernen`, () => { const next = now(); delete next.routes[key]; saveDraft(next, noteOr(tr`Zuordnung geändert`)).catch((err) => toast(err.message)); }, "delete"))),
+        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, [tr`Anrufer`, ...config.times.map((t) => t.name), config.times.length ? tr`Sonst` : tr`Ablauf`].map((x) => h("th", { scope: "col" }, x)))),
+          h("tbody", {}, Object.entries(CALLERS).map(([list, text]) => h("tr", {}, h("td", {}, text), config.times.map((t) => h("td", {}, config.routes[key][list][t.id] ? flow[config.routes[key][list][t.id]] : h("span", { class: "dim" }, tr`Wie sonst`))), h("td", {}, flow[config.routes[key][list][""]])))))))));
     }
     function timeDialog(entry) {
       const days = entry?.days || [1, 2, 3, 4, 5, 6, 7];
-      dialog(entry ? "Zeit bearbeiten" : "Zeit hinzufügen", [
-        field("Name", { name: "name", required: true, maxlength: 60, placeholder: "Zum Beispiel Nacht", value: entry?.name }),
-        h("div", { class: "span" }, field("Von", { name: "from", type: "time", required: true, value: entry?.from || "22:00" }), field("Bis", { name: "to", type: "time", required: true, value: entry?.to || "07:00" })),
-        h("fieldset", {}, h("legend", {}, "Tage"), h("div", { class: "days" }, ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"].map((text, i) => h("label", {}, h("input", { type: "checkbox", name: "day", value: i + 1, checked: days.includes(i + 1) }), text)))),
-        h("p", { class: "dim" }, "Geht die Zeit über Mitternacht, zählt der Tag, an dem sie beginnt. Bei Überschneidungen gilt die obere."),
+      dialog(entry ? tr`Zeit bearbeiten` : tr`Zeit hinzufügen`, [
+        field("Name", { name: "name", required: true, maxlength: 60, placeholder: tr`Zum Beispiel Nacht`, value: entry?.name }),
+        h("div", { class: "span" }, field(tr`Von`, { name: "from", type: "time", required: true, value: entry?.from || "22:00" }), field(tr`Bis`, { name: "to", type: "time", required: true, value: entry?.to || "07:00" })),
+        h("fieldset", {}, h("legend", {}, tr`Tage`), h("div", { class: "days" }, [tr`Mo`, tr`Di`, tr`Mi`, tr`Do`, tr`Fr`, tr`Sa`, tr`So`].map((text, i) => h("label", {}, h("input", { type: "checkbox", name: "day", value: i + 1, checked: days.includes(i + 1) }), text)))),
+        h("p", { class: "dim" }, tr`Geht die Zeit über Mitternacht, zählt der Tag, an dem sie beginnt. Bei Überschneidungen gilt die obere.`),
       ], (form) => {
         const value = { id: entry?.id || `z${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), days: form.getAll("day").map(Number), from: form.get("from").slice(0, 5), to: form.get("to").slice(0, 5) };
         const config = now();
         config.times = entry ? config.times.map((t) => t.id === entry.id ? value : t) : [...config.times, value];
-        return saveDraft(config, noteOr(entry ? "Zeit geändert" : "Zeit hinzugefügt"));
-      }, { label: "Als Entwurf speichern" });
+        return saveDraft(config, noteOr(entry ? tr`Zeit geändert` : tr`Zeit hinzugefügt`));
+      }, { label: tr`Als Entwurf speichern` });
     }
     // ---- Ablauf-Editor ----
     const newId = () => `a${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`;
     function open(flow, fresh) { editing = { flow, before: fresh ? "" : JSON.stringify(flow), problems: [] }; editor(); scrollTo(0, 0); body.querySelector("[name=flow-name]").focus({ preventScroll: true }); inspect(); }
     const openFlow = (id) => open(now().flows.find((f) => f.id === id));
     const freeName = (name) => { const used = now().flows.map((f) => f.name); let out = name, n = 2; while (used.includes(out)) out = `${name} ${n++}`; return out.slice(0, 60); };
-    const copyFlow = (id) => { const flow = now().flows.find((f) => f.id === id); open({ ...flow, id: newId(), name: freeName(`${flow.name.slice(0, 48)}, Kopie`) }, true); };
-    const newFlow = () => { if (editing) return toast("Bitte erst den offenen Ablauf speichern oder schließen."); open({ id: newId(), name: freeName("Neuer Ablauf"), limit: 0, end: [], steps: [{ type: "pause", seconds: 1 }, ...(speech().length ? [{ type: "say", sounds: [firstSpeech()] }] : [])] }, true); };
+    const copyFlow = (id) => { const flow = now().flows.find((f) => f.id === id); open({ ...flow, id: newId(), name: freeName(tr`${flow.name.slice(0, 48)}, Kopie`) }, true); };
+    const newFlow = () => { if (editing) return toast(tr`Bitte erst den offenen Ablauf speichern oder schließen.`); open({ id: newId(), name: freeName(tr`Neuer Ablauf`), limit: 0, end: [], steps: [{ type: "pause", seconds: 1 }, ...(speech().length ? [{ type: "say", sounds: [firstSpeech()] }] : [])] }, true); };
     function dropFlow(id) {
       const config = now(), flow = config.flows.find((f) => f.id === id), users = Object.entries(config.routes).filter(([, rule]) => Object.values(rule).some((choice) => Object.values(choice).includes(id))).map(([key]) => ruleName(config, key));
       users.push(...usedIn({ flows: config.flows.filter((f) => f.id !== id) }, (s) => s.type === "flow" && s.flow === id));
-      if (users.length) return toast(`„${flow.name}“ wird noch benutzt: ${users.join(", ")}. Bitte dort zuerst einen anderen Ablauf wählen.`);
-      config.flows = config.flows.filter((f) => f.id !== id); saveDraft(config, noteOr(`Ablauf „${flow.name}“ gelöscht`.slice(0, 60))).catch((err) => toast(err.message));
+      if (users.length) return toast(tr`„${flow.name}“ wird noch benutzt: ${users.join(", ")}. Bitte dort zuerst einen anderen Ablauf wählen.`);
+      config.flows = config.flows.filter((f) => f.id !== id); saveDraft(config, noteOr(tr`Ablauf „${flow.name}“ gelöscht`.slice(0, 60))).catch((err) => toast(err.message));
     }
     const speech = () => data.sounds.filter((x) => x.kind === "ansage");
     const firstSpeech = () => speech()[0]?.name || "";
     const STEPS = {
-      say: ["Abspielen", "sound", "Ansagen oder eine Wiedergabeliste mit Musik und Spots", () => ({ sounds: [firstSpeech()] })],
-      ring: ["Haustelefon klingelt", "calls", "Ruft Telefone im Haus an, bis jemand abhebt", (c) => ({ phones: c.phones.slice(0, 1).map((p) => p.id), seconds: 60, list: "", busy: [] })],
-      menu: ["Menü", "menu", "Der Anrufer wählt mit einer Taste, wie es weitergeht", () => ({ sound: firstSpeech(), seconds: 5, tries: 3, fallback: "", keys: { 1: [{ type: "say", sounds: [firstSpeech()] }] }, none: [], wrong: [] })],
-      voicemail: ["Voicemail", "mic", "Signalton, dann nimmt sie eine Nachricht auf", () => ({ seconds: 180 })],
-      pause: ["Pause", "clock", "Stille", () => ({ seconds: 1 })],
-      repeat: ["Wiederholen", "repeat", "Spielt die Bausteine darin mehrmals", () => ({ times: 3, steps: [{ type: "say", sounds: [firstSpeech()] }] })],
-      record: ["Aufzeichnen", "mic", "Zeichnet den Anruf ab hier auf, nur nach einem Hinweis", () => ({})],
-      switch: ["Weiche", "fork", "Verschiedene Wege nach Uhrzeit, Liste, Nummer oder Zufall", () => ({ by: "random", ways: [{ when: 50, steps: [] }], else: [] })],
-      flow: ["Anderer Ablauf", "jump", "Weiter mit einem anderen Ablauf", (c) => ({ flow: c.flows.find((f) => f.id !== editing.flow.id)?.id || "" })],
-      hangup: ["Auflegen", "hangup", "Beendet den Anruf an dieser Stelle", () => ({})],
-      back: ["Zurück zum Menü", "undo", "Nur am Ende einer Taste", () => ({})],
+      say: [tr`Abspielen`, "sound", tr`Ansagen oder eine Wiedergabeliste mit Musik und Spots`, () => ({ sounds: [firstSpeech()] })],
+      ring: [tr`Haustelefon klingelt`, "calls", tr`Ruft Telefone im Haus an, bis jemand abhebt`, (c) => ({ phones: c.phones.slice(0, 1).map((p) => p.id), seconds: 60, list: "", busy: [] })],
+      menu: [tr`Menü`, "menu", tr`Der Anrufer wählt mit einer Taste, wie es weitergeht`, () => ({ sound: firstSpeech(), seconds: 5, tries: 3, fallback: "", keys: { 1: [{ type: "say", sounds: [firstSpeech()] }] }, none: [], wrong: [] })],
+      voicemail: ["Voicemail", "mic", tr`Signalton, dann nimmt sie eine Nachricht auf`, () => ({ seconds: 180 })],
+      pause: ["Pause", "clock", tr`Stille`, () => ({ seconds: 1 })],
+      repeat: [tr`Wiederholen`, "repeat", tr`Spielt die Bausteine darin mehrmals`, () => ({ times: 3, steps: [{ type: "say", sounds: [firstSpeech()] }] })],
+      record: [tr`Aufzeichnen`, "mic", tr`Zeichnet den Anruf ab hier auf, nur nach einem Hinweis`, () => ({})],
+      switch: [tr`Weiche`, "fork", tr`Verschiedene Wege nach Uhrzeit, Liste, Nummer oder Zufall`, () => ({ by: "random", ways: [{ when: 50, steps: [] }], else: [] })],
+      flow: [tr`Anderer Ablauf`, "jump", tr`Weiter mit einem anderen Ablauf`, (c) => ({ flow: c.flows.find((f) => f.id !== editing.flow.id)?.id || "" })],
+      hangup: [tr`Auflegen`, "hangup", tr`Beendet den Anruf an dieser Stelle`, () => ({})],
+      back: [tr`Zurück zum Menü`, "undo", tr`Nur am Ende einer Taste`, () => ({})],
     };
     const kindOfStep = (step) => STEPS[step.type === "play" ? "say" : step.type];
     let inspectTimer, inspected = 0;
@@ -743,7 +749,7 @@
     }
     function verdict() {
       const box = body.querySelector(".verdict"); if (!box) return; const bad = editing.problems; box.dataset.state = bad.length ? "bad" : "good";
-      box.replaceChildren(...(bad.length ? [h("ul", { class: "problems" }, bad.map((x) => h("li", {}, x)))] : [h("span", {}, "Alles in Ordnung")]));
+      box.replaceChildren(...(bad.length ? [h("ul", { class: "problems" }, bad.map((x) => h("li", {}, x)))] : [h("span", {}, tr`Alles in Ordnung`)]));
       body.querySelector(".editor-save").disabled = bad.length > 0;
     }
     const merged = () => { const config = now(), i = config.flows.findIndex((f) => f.id === editing.flow.id); if (i < 0) config.flows.push(editing.flow); else config.flows[i] = editing.flow; return config; };
@@ -755,25 +761,25 @@
       const number = (label, object, key, min, max, step = 1) => h("label", {}, label, h("input", { type: "number", min, max, step, required: true, value: object[key], oninput: (e) => { object[key] = e.target.value === "" ? null : Number(e.target.value); changed(); } }));
       const check = (label, on, set) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: on, onchange: (e) => { set(e.target.checked); rebuild(); } }), label);
       const LISTS = config.lists.map((l) => [l.id, l.name]);
-      const CHOICES = { time: config.times.map((x) => [x.id, x.name]), list: Object.entries(CALLERS), line: config.lines.map((l) => [String(l.id), l.name || `Anschluss ${l.id}`]) };
+      const CHOICES = { time: config.times.map((x) => [x.id, x.name]), list: Object.entries(CALLERS), line: config.lines.map((l) => [String(l.id), l.name || tr`Anschluss ${l.id}`]) };
       // "Abspielen" ist entweder say (Ansagen) oder play (Wiedergabeliste)
       const become = (step, values) => { for (const key of Object.keys(step)) delete step[key]; Object.assign(step, values); rebuild(); };
-      const source = (step) => h("label", {}, "Was", h("select", { onchange: (e) => become(step, e.target.value === "say" ? { type: "say", sounds: [firstSpeech()] } : { type: "play", list: config.lists[0]?.id || "", amount: "pieces", count: 3 }) }, h("option", { value: "say", selected: step.type === "say" }, "Ansagen"), h("option", { value: "play", selected: step.type === "play" }, "Wiedergabeliste")));
-      const soundPick = (label, object, key, extra) => h("div", { class: "pick" }, select(label, [...(speech().some((x) => x.name === object[key]) ? [] : [[object[key], object[key] ? `${object[key]} (fehlt)` : "Bitte zuerst eine Ansage aufnehmen"]]), ...speech().map((x) => [x.name, x.notice ? `${x.label} (mit Hinweis)` : x.label])], object, key),
-        iconButton("play", "Anhören", (e) => { const button = e.currentTarget, face = (on) => button.replaceChildren(icon(on ? "stop" : "play")); playTone(button, async (context) => { const response = await fetch(`/api/sounds/file/${object[key]}`); if (!response.ok) throw new Error(); return context.decodeAudioData(await response.arrayBuffer()); }, () => face(false)); face(tone?.key === button); }), extra);
+      const source = (step) => h("label", {}, tr`Was`, h("select", { onchange: (e) => become(step, e.target.value === "say" ? { type: "say", sounds: [firstSpeech()] } : { type: "play", list: config.lists[0]?.id || "", amount: "pieces", count: 3 }) }, h("option", { value: "say", selected: step.type === "say" }, tr`Ansagen`), h("option", { value: "play", selected: step.type === "play" }, tr`Wiedergabeliste`)));
+      const soundPick = (label, object, key, extra) => h("div", { class: "pick" }, select(label, [...(speech().some((x) => x.name === object[key]) ? [] : [[object[key], object[key] ? tr`${object[key]} (fehlt)` : tr`Bitte zuerst eine Ansage aufnehmen`]]), ...speech().map((x) => [x.name, x.notice ? tr`${x.label} (mit Hinweis)` : x.label])], object, key),
+        iconButton("play", tr`Anhören`, (e) => { const button = e.currentTarget, face = (on) => button.replaceChildren(icon(on ? "stop" : "play")); playTone(button, async (context) => { const response = await fetch(`/api/sounds/file/${object[key]}`); if (!response.ok) throw new Error(); return context.decodeAudioData(await response.arrayBuffer()); }, () => face(false)); face(tone?.key === button); }), extra);
       const details = {
-        say: (s) => [source(s), s.sounds.map((_, i) => soundPick(s.sounds.length > 1 ? `${i + 1}. Ansage` : "Ansage", s.sounds, i, s.sounds.length > 1 && iconButton("close", "Diese Ansage entfernen", () => { s.sounds.splice(i, 1); rebuild(); }))),
-          s.sounds.length < 20 && h("button", { type: "button", class: "btn small", onclick: () => { s.sounds.push(s.sounds[s.sounds.length - 1]); rebuild(); } }, icon("plus"), "Weitere Ansage")],
-        play: (s) => [source(s), LISTS.length ? select("Wiedergabeliste", LISTS, s, "list") : h("p", { class: "dim" }, "Es gibt noch keine Wiedergabeliste. Leg sie unter Einrichtung an."), select("Wie lange", [["pieces", "Anzahl Titel"], ["minutes", "Minuten"], ["endless", "Bis zur Höchstdauer"]], s, "amount", true), s.amount !== "endless" && number(s.amount === "pieces" ? "Titel" : "Minuten", s, "count", 1, 100)],
-        ring: (s) => [h("fieldset", { class: "phones" }, h("legend", {}, config.phones.length > 1 ? "Telefone, klingeln zugleich" : "Telefon"), config.phones.map((p) => check(p.name, s.phones.includes(p.id), (v) => { s.phones = config.phones.map((q) => q.id).filter((id) => id === p.id ? v : s.phones.includes(id)); }))),
-          number("Höchstens (Sekunden)", s, "seconds", 10, 600), select("Der Anrufer hört", [["", "Freizeichen"], ...LISTS], s, "list"), check("Eigener Weg, wenn besetzt ist", s.busy.length > 0, (v) => { s.busy = v ? [{ type: "say", sounds: [firstSpeech()] }] : []; })],
-        pause: (s) => [number("Sekunden", s, "seconds", 0.1, 60, 0.1)], voicemail: (s) => [number("Längste Nachricht (Sekunden)", s, "seconds", 10, 600)],
+        say: (s) => [source(s), s.sounds.map((_, i) => soundPick(s.sounds.length > 1 ? tr`${i + 1}. Ansage` : tr`Ansage`, s.sounds, i, s.sounds.length > 1 && iconButton("close", tr`Diese Ansage entfernen`, () => { s.sounds.splice(i, 1); rebuild(); }))),
+          s.sounds.length < 20 && h("button", { type: "button", class: "btn small", onclick: () => { s.sounds.push(s.sounds[s.sounds.length - 1]); rebuild(); } }, icon("plus"), tr`Weitere Ansage`)],
+        play: (s) => [source(s), LISTS.length ? select(tr`Wiedergabeliste`, LISTS, s, "list") : h("p", { class: "dim" }, tr`Es gibt noch keine Wiedergabeliste. Leg sie unter Einrichtung an.`), select(tr`Wie lange`, [["pieces", tr`Anzahl Titel`], ["minutes", tr`Minuten`], ["endless", tr`Bis zur Höchstdauer`]], s, "amount", true), s.amount !== "endless" && number(s.amount === "pieces" ? tr`Titel` : tr`Minuten`, s, "count", 1, 100)],
+        ring: (s) => [h("fieldset", { class: "phones" }, h("legend", {}, config.phones.length > 1 ? tr`Telefone, klingeln zugleich` : tr`Telefon`), config.phones.map((p) => check(p.name, s.phones.includes(p.id), (v) => { s.phones = config.phones.map((q) => q.id).filter((id) => id === p.id ? v : s.phones.includes(id)); }))),
+          number(tr`Höchstens (Sekunden)`, s, "seconds", 10, 600), select(tr`Der Anrufer hört`, [["", tr`Freizeichen`], ...LISTS], s, "list"), check(tr`Eigener Weg, wenn besetzt ist`, s.busy.length > 0, (v) => { s.busy = v ? [{ type: "say", sounds: [firstSpeech()] }] : []; })],
+        pause: (s) => [number(tr`Sekunden`, s, "seconds", 0.1, 60, 0.1)], voicemail: (s) => [number(tr`Längste Nachricht (Sekunden)`, s, "seconds", 10, 600)],
         record: () => [], back: () => [], hangup: () => [],
-        flow: (s) => [select("Ablauf", [...(config.flows.some((f) => f.id === s.flow) ? [] : [["", "Bitte wählen"]]), ...config.flows.filter((f) => f.id !== flow.id).map((f) => [f.id, f.name])], s, "flow")],
-        switch: (s) => [h("label", {}, "Entscheidet nach", h("select", { onchange: (e) => { s.by = e.target.value; s.ways = [{ when: s.by === "random" ? 50 : CHOICES[s.by][0]?.[0] || "", steps: s.ways[0]?.steps || [] }]; rebuild(); } }, [["time", "Uhrzeit"], ["list", "Liste des Anrufers"], ["line", "Angerufener Nummer"], ["random", "Zufall"]].map(([v, text]) => h("option", { value: v, selected: v === s.by }, text)))),
-          s.by !== "random" && !CHOICES[s.by].length && h("p", { class: "dim" }, s.by === "time" ? "Es gibt noch keine Zeiten, leg sie unter Einrichtung an." : "Es gibt noch keinen Anschluss.")],
-        repeat: (s) => [s.times > 0 || s.times === null ? number("Wie oft", s, "times", 1, 50) : null, check("Bis zur Höchstdauer", s.times === 0, (v) => { s.times = v ? 0 : 3; })],
-        menu: (s) => [soundPick("Ansage im Menü", s, "sound"), number("Zeit für eine Taste (Sekunden)", s, "seconds", 1, 30), number("Versuche", s, "tries", 1, 10), select("Ohne Taste", [["", "Eigener Weg"], ...Object.keys(s.keys).sort().map((k) => [k, `Wie Taste ${k}`])], s, "fallback", true)],
+        flow: (s) => [select(tr`Ablauf`, [...(config.flows.some((f) => f.id === s.flow) ? [] : [["", tr`Bitte wählen`]]), ...config.flows.filter((f) => f.id !== flow.id).map((f) => [f.id, f.name])], s, "flow")],
+        switch: (s) => [h("label", {}, tr`Entscheidet nach`, h("select", { onchange: (e) => { s.by = e.target.value; s.ways = [{ when: s.by === "random" ? 50 : CHOICES[s.by][0]?.[0] || "", steps: s.ways[0]?.steps || [] }]; rebuild(); } }, [["time", tr`Uhrzeit`], ["list", tr`Liste des Anrufers`], ["line", tr`Angerufener Nummer`], ["random", tr`Zufall`]].map(([v, text]) => h("option", { value: v, selected: v === s.by }, text)))),
+          s.by !== "random" && !CHOICES[s.by].length && h("p", { class: "dim" }, s.by === "time" ? tr`Es gibt noch keine Zeiten, leg sie unter Einrichtung an.` : tr`Es gibt noch keinen Anschluss.`)],
+        repeat: (s) => [s.times > 0 || s.times === null ? number(tr`Wie oft`, s, "times", 1, 50) : null, check(tr`Bis zur Höchstdauer`, s.times === 0, (v) => { s.times = v ? 0 : 3; })],
+        menu: (s) => [soundPick(tr`Ansage im Menü`, s, "sound"), number(tr`Zeit für eine Taste (Sekunden)`, s, "seconds", 1, 30), number(tr`Versuche`, s, "tries", 1, 10), select(tr`Ohne Taste`, [["", tr`Eigener Weg`], ...Object.keys(s.keys).sort().map((k) => [k, tr`Wie Taste ${k}`])], s, "fallback", true)],
       };
       const within = (step) => [step.steps, step.busy, ...Object.values(step.keys || {}), step.none, step.wrong, ...(step.ways || []).map((w) => w.steps), step.else].filter(Boolean);
       const inside = (step, target) => step === target || within(step).some((l) => l.some((x) => inside(x, target)));
@@ -784,35 +790,35 @@
         el.addEventListener("drop", (e) => { if (!el.classList.contains("over")) return; e.preventDefault(); e.stopPropagation(); const target = list[at], [step] = dragged.list.splice(dragged.index, 1); list.splice(target ? list.indexOf(target) : list.length, 0, step); dragged = null; rebuild(); });
       };
       function picker(list, inMenu) {
-        const box = dialog("Baustein hinzufügen", h("div", { class: "kinds" }, Object.entries(STEPS).filter(([type]) => type !== "back" || inMenu).map(([type, [title, sign, text, make]]) => h("button", { type: "button", class: "kind", onclick: () => {
+        const box = dialog(tr`Baustein hinzufügen`, h("div", { class: "kinds" }, Object.entries(STEPS).filter(([type]) => type !== "back" || inMenu).map(([type, [title, sign, text, make]]) => h("button", { type: "button", class: "kind", onclick: () => {
           const end = list[list.length - 1], final = end && (end.type === "menu" || end.type === "back" || end.type === "flow" || end.type === "hangup" || (end.type === "repeat" && end.times === 0) || end.amount === "endless"); // danach kommt nichts mehr
           list.splice(final ? list.length - 1 : list.length, 0, { type, ...make(config) }); box.close(); rebuild();
         } }, icon(sign), h("span", {}, h("strong", {}, title), h("small", {}, text))))), async () => {});
         box.classList.add("wide"); box.querySelector(".buttons .primary").remove();
       }
       const blocks = (list, path, inMenu) => {
-        const add = h("button", { type: "button", class: "btn add", onclick: () => picker(list, inMenu) }, icon("plus"), "Baustein hinzufügen"); dropZone(add, list, list.length);
+        const add = h("button", { type: "button", class: "btn add", onclick: () => picker(list, inMenu) }, icon("plus"), tr`Baustein hinzufügen`); dropZone(add, list, list.length);
         return h("div", { class: "blocks" }, list.map((step, i) => {
           const key = `${path}.${i}`, [title, sign] = kindOfStep(step), swap = (to) => { [list[i], list[to]] = [list[to], list[i]]; rebuild(`${path}.${to}`); };
-          const grip = h("div", { class: "grip", draggable: "true", title: "Ziehen zum Verschieben" }, icon(sign), h("strong", {}, title));
+          const grip = h("div", { class: "grip", draggable: "true", title: tr`Ziehen zum Verschieben` }, icon(sign), h("strong", {}, title));
           const el = h("div", { class: `block is-${step.type}`, "data-key": key, tabindex: -1, role: "group", "aria-label": title }, h("div", { class: "block-head" }, grip, h("div", { class: "tools" },
-            i > 0 && iconButton("up", `${title} nach oben`, () => swap(i - 1)), i < list.length - 1 && iconButton("down", `${title} nach unten`, () => swap(i + 1)),
-            iconButton("copy", `${title} verdoppeln`, () => { list.splice(i + 1, 0, structuredClone(step)); rebuild(`${path}.${i + 1}`); }), iconButton("trash", `${title} entfernen`, () => { list.splice(i, 1); rebuild(); }, "delete"))),
+            i > 0 && iconButton("up", tr`${title} nach oben`, () => swap(i - 1)), i < list.length - 1 && iconButton("down", tr`${title} nach unten`, () => swap(i + 1)),
+            iconButton("copy", tr`${title} verdoppeln`, () => { list.splice(i + 1, 0, structuredClone(step)); rebuild(`${path}.${i + 1}`); }), iconButton("trash", tr`${title} entfernen`, () => { list.splice(i, 1); rebuild(); }, "delete"))),
             details[step.type](step).flat().some(Boolean) ? h("div", { class: "fields" }, details[step.type](step)) : null,
             step.steps && blocks(step.steps, `${key}.s`, false),
-            step.busy?.length ? h("section", { class: "branch busy" }, h("div", { class: "block-head" }, h("strong", {}, "Wenn besetzt ist")), blocks(step.busy, `${key}.b`, inMenu)) : null,
+            step.busy?.length ? h("section", { class: "branch busy" }, h("div", { class: "block-head" }, h("strong", {}, tr`Wenn besetzt ist`)), blocks(step.busy, `${key}.b`, inMenu)) : null,
             step.keys && h("div", { class: "branches" }, Object.keys(step.keys).sort().map((k) => h("section", { class: "branch" }, h("div", { class: "block-head" },
-              h("label", { class: "digit" }, "Taste", h("select", { onchange: (e) => { const to = e.target.value; step.keys[to] = step.keys[k]; delete step.keys[k]; if (step.fallback === k) step.fallback = to; rebuild(); } }, [..."1234567890*#"].filter((d) => d === k || !step.keys[d]).map((d) => h("option", { value: d, selected: d === k }, d)))),
-              Object.keys(step.keys).length > 1 && iconButton("trash", `Taste ${k} entfernen`, () => { delete step.keys[k]; if (step.fallback === k) step.fallback = ""; rebuild(); }, "delete")), blocks(step.keys[k], `${key}.k${k}`, true))),
-              !step.fallback && h("section", { class: "branch" }, h("div", { class: "block-head" }, h("strong", {}, `Keine Taste nach ${step.tries || "den"} Versuchen`)), blocks(step.none, `${key}.n`, true), step.none.length ? null : h("p", { class: "dim" }, "Ohne Baustein legt die Anlage auf.")),
-              h("section", { class: "branch" }, h("div", { class: "block-head" }, h("strong", {}, "Falsche Taste")), blocks(step.wrong, `${key}.w`, true), h("p", { class: "dim" }, "Danach kommt das Menü noch einmal.")),
-              Object.keys(step.keys).length < 12 && h("button", { type: "button", class: "btn add", onclick: () => { step.keys[[..."1234567890*#"].find((d) => !step.keys[d])] = [{ type: "say", sounds: [firstSpeech()] }]; rebuild(); } }, icon("plus"), "Weitere Taste")),
+              h("label", { class: "digit" }, tr`Taste`, h("select", { onchange: (e) => { const to = e.target.value; step.keys[to] = step.keys[k]; delete step.keys[k]; if (step.fallback === k) step.fallback = to; rebuild(); } }, [..."1234567890*#"].filter((d) => d === k || !step.keys[d]).map((d) => h("option", { value: d, selected: d === k }, d)))),
+              Object.keys(step.keys).length > 1 && iconButton("trash", tr`Taste ${k} entfernen`, () => { delete step.keys[k]; if (step.fallback === k) step.fallback = ""; rebuild(); }, "delete")), blocks(step.keys[k], `${key}.k${k}`, true))),
+              !step.fallback && h("section", { class: "branch" }, h("div", { class: "block-head" }, h("strong", {}, tr`Keine Taste nach ${step.tries || "den"} Versuchen`)), blocks(step.none, `${key}.n`, true), step.none.length ? null : h("p", { class: "dim" }, tr`Ohne Baustein legt die Anlage auf.`)),
+              h("section", { class: "branch" }, h("div", { class: "block-head" }, h("strong", {}, tr`Falsche Taste`)), blocks(step.wrong, `${key}.w`, true), h("p", { class: "dim" }, tr`Danach kommt das Menü noch einmal.`)),
+              Object.keys(step.keys).length < 12 && h("button", { type: "button", class: "btn add", onclick: () => { step.keys[[..."1234567890*#"].find((d) => !step.keys[d])] = [{ type: "say", sounds: [firstSpeech()] }]; rebuild(); } }, icon("plus"), tr`Weitere Taste`)),
             step.ways && h("div", { class: "branches" }, step.ways.map((way, w) => h("section", { class: "branch" }, h("div", { class: "block-head" },
-              step.by === "random" ? h("label", { class: "digit" }, h("input", { type: "number", min: 1, max: 100, required: true, value: way.when, oninput: (e) => { way.when = e.target.value === "" ? null : Number(e.target.value); changed(); }, onchange: () => rebuild() }), "Prozent")
-                : h("label", { class: "digit wide" }, h("select", { "aria-label": "Wann", onchange: (e) => { way.when = e.target.value; rebuild(); } }, CHOICES[step.by].filter(([id]) => id === way.when || !step.ways.some((x) => x.when === id)).map(([id, text]) => h("option", { value: id, selected: id === way.when }, text)))),
-              step.ways.length > 1 && iconButton("trash", "Weg entfernen", () => { step.ways.splice(w, 1); rebuild(); }, "delete")), blocks(way.steps, `${key}.v${w}`, inMenu), way.steps.length ? null : h("p", { class: "dim" }, "Ohne Baustein geht es nach der Weiche weiter."))),
-              h("section", { class: "branch" }, h("div", { class: "block-head" }, h("strong", {}, step.by === "random" ? `Sonst, ${Math.max(0, 100 - step.ways.reduce((sum, x) => sum + (x.when || 0), 0))} Prozent` : "Sonst")), blocks(step.else, `${key}.e`, inMenu), step.else.length ? null : h("p", { class: "dim" }, "Ohne Baustein geht es nach der Weiche weiter.")),
-              (step.by === "random" ? step.ways.length < 8 : step.ways.length < CHOICES[step.by].length) && h("button", { type: "button", class: "btn add", onclick: () => { step.ways.push({ when: step.by === "random" ? Math.max(1, Math.floor((100 - step.ways.reduce((sum, x) => sum + (x.when || 0), 0)) / 2)) : CHOICES[step.by].find(([id]) => !step.ways.some((x) => x.when === id))[0], steps: [] }); rebuild(); } }, icon("plus"), "Weiterer Weg")));
+              step.by === "random" ? h("label", { class: "digit" }, h("input", { type: "number", min: 1, max: 100, required: true, value: way.when, oninput: (e) => { way.when = e.target.value === "" ? null : Number(e.target.value); changed(); }, onchange: () => rebuild() }), tr`Prozent`)
+                : h("label", { class: "digit wide" }, h("select", { "aria-label": tr`Wann`, onchange: (e) => { way.when = e.target.value; rebuild(); } }, CHOICES[step.by].filter(([id]) => id === way.when || !step.ways.some((x) => x.when === id)).map(([id, text]) => h("option", { value: id, selected: id === way.when }, text)))),
+              step.ways.length > 1 && iconButton("trash", tr`Weg entfernen`, () => { step.ways.splice(w, 1); rebuild(); }, "delete")), blocks(way.steps, `${key}.v${w}`, inMenu), way.steps.length ? null : h("p", { class: "dim" }, tr`Ohne Baustein geht es nach der Weiche weiter.`))),
+              h("section", { class: "branch" }, h("div", { class: "block-head" }, h("strong", {}, step.by === "random" ? tr`Sonst, ${Math.max(0, 100 - step.ways.reduce((sum, x) => sum + (x.when || 0), 0))} Prozent` : tr`Sonst`)), blocks(step.else, `${key}.e`, inMenu), step.else.length ? null : h("p", { class: "dim" }, tr`Ohne Baustein geht es nach der Weiche weiter.`)),
+              (step.by === "random" ? step.ways.length < 8 : step.ways.length < CHOICES[step.by].length) && h("button", { type: "button", class: "btn add", onclick: () => { step.ways.push({ when: step.by === "random" ? Math.max(1, Math.floor((100 - step.ways.reduce((sum, x) => sum + (x.when || 0), 0)) / 2)) : CHOICES[step.by].find(([id]) => !step.ways.some((x) => x.when === id))[0], steps: [] }); rebuild(); } }, icon("plus"), tr`Weiterer Weg`)));
           grip.addEventListener("dragstart", (e) => { dragged = { list, index: i }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", title); el.classList.add("moving"); });
           grip.addEventListener("dragend", () => { dragged = null; el.classList.remove("moving"); });
           dropZone(el, list, i); return el;
@@ -820,14 +826,14 @@
       };
       const save = h("button", { type: "button", class: "primary editor-save", disabled: editing.problems.length > 0, onclick: async () => {
         flow.name = flow.name.trim().replace(/\s+/g, " "); save.disabled = true;
-        try { const config = merged(), name = flow.name; const keep = editing; editing = null; try { await saveDraft(config, noteOr(`Ablauf „${name}“ bearbeitet`.slice(0, 60))); } catch (err) { editing = keep; throw err; } closeEditor(); } catch (err) { save.disabled = false; toast(err.message); }
-      } }, "Als Entwurf speichern");
-      body.replaceChildren(h("section", { class: "panel editor-bar" }, h("div", { class: "fields" }, h("label", {}, "Name des Ablaufs", h("input", { name: "flow-name", maxlength: 60, autocomplete: "off", value: flow.name, oninput: (e) => { flow.name = e.target.value.trim(); changed(); } })),
-        check("Höchstdauer begrenzen", flow.limit > 0 || flow.limit === null, (v) => { flow.limit = v ? 600 : 0; if (!v) flow.end = []; }), flow.limit !== 0 && number("Höchstdauer (Sekunden)", flow, "limit", 30, 3600)),
-      h("div", { class: "tools" }, h("button", { type: "button", class: "btn", onclick: () => JSON.stringify(flow) === editing.before ? closeEditor() : dialog("Änderungen verwerfen?", h("p", {}, `Was du an „${flow.name}“ geändert hast, geht verloren.`), async () => closeEditor(), { label: "Verwerfen", danger: true }) }, "Schließen"), save),
+        try { const config = merged(), name = flow.name; const keep = editing; editing = null; try { await saveDraft(config, noteOr(tr`Ablauf „${name}“ bearbeitet`.slice(0, 60))); } catch (err) { editing = keep; throw err; } closeEditor(); } catch (err) { save.disabled = false; toast(err.message); }
+      } }, tr`Als Entwurf speichern`);
+      body.replaceChildren(h("section", { class: "panel editor-bar" }, h("div", { class: "fields" }, h("label", {}, tr`Name des Ablaufs`, h("input", { name: "flow-name", maxlength: 60, autocomplete: "off", value: flow.name, oninput: (e) => { flow.name = e.target.value.trim(); changed(); } })),
+        check(tr`Höchstdauer begrenzen`, flow.limit > 0 || flow.limit === null, (v) => { flow.limit = v ? 600 : 0; if (!v) flow.end = []; }), flow.limit !== 0 && number(tr`Höchstdauer (Sekunden)`, flow, "limit", 30, 3600)),
+      h("div", { class: "tools" }, h("button", { type: "button", class: "btn", onclick: () => JSON.stringify(flow) === editing.before ? closeEditor() : dialog(tr`Änderungen verwerfen?`, h("p", {}, tr`Was du an „${flow.name}“ geändert hast, geht verloren.`), async () => closeEditor(), { label: tr`Verwerfen`, danger: true }) }, tr`Schließen`), save),
       h("div", { class: "verdict", role: "status", "aria-live": "polite" })),
-      h("div", { class: "canvas", "data-scroll": "editor", tabindex: -1 }, blocks(flow.steps, "b", false), h("p", { class: "dim" }, "Danach legt die Anlage auf."),
-        flow.limit !== 0 && h("section", { class: "panel limit" }, h("header", {}, h("h2", {}, "Wenn die Höchstdauer erreicht ist", h("small", { class: "dim" }, "Gilt nicht, während das Haustelefon klingelt oder jemand spricht. Ohne Baustein legt die Anlage auf."))), blocks(flow.end, "e", false))));
+      h("div", { class: "canvas", "data-scroll": "editor", tabindex: -1 }, blocks(flow.steps, "b", false), h("p", { class: "dim" }, tr`Danach legt die Anlage auf.`),
+        flow.limit !== 0 && h("section", { class: "panel limit" }, h("header", {}, h("h2", {}, tr`Wenn die Höchstdauer erreicht ist`, h("small", { class: "dim" }, tr`Gilt nicht, während das Haustelefon klingelt oder jemand spricht. Ohne Baustein legt die Anlage auf.`))), blocks(flow.end, "e", false))));
       verdict();
     }
 
@@ -840,7 +846,7 @@
       items.forEach((item, i) => { const song = item.length === 1 && songOf(item[0]), last = out[out.length - 1]; if (song && last?.song === song) last.count++; else out.push({ at: i, count: 1, song }); });
       return out;
     }
-    const titleOf = (items, row) => row.song ? `${nameOf(items[row.at][0]).replace(/, Teil \d+$/, "")}${row.count > 1 ? `, ${row.count} Teile` : ""}` : items[row.at].map(nameOf).join(" + ");
+    const titleOf = (items, row) => row.song ? `${nameOf(items[row.at][0]).replace(/, Teil \d+$/, "")}${row.count > 1 ? tr`, ${row.count} Teile` : ""}` : items[row.at].map(nameOf).join(" + ");
     // Auswahl aller Tondateien; ein Lied bringt alle seine Teile mit
     function sources() {
       const groups = { Musik: [], Spots: [], Ansagen: [] }, songs = {};
@@ -851,80 +857,80 @@
     function titles(items, redrawAll) {
       const box = h("div", { class: "titles" }), groups = sources(), draw = () => {
         const rows = rowsOf(items), move = (from, to) => { const a = rows[from], b = rows[to], part = items.splice(a.at, a.count); items.splice(to > from ? b.at + b.count - a.count : b.at, 0, ...part); draw(); };
-        const pick = (label, done, kinds) => h("select", { "aria-label": label, onchange: (e) => { const [group, i] = e.target.value.split(":"); done(groups[group][i]); draw(); } }, h("option", { value: "" }, label), kinds.filter((g) => groups[g].length).map((g) => h("optgroup", { label: g }, groups[g].map(([, text], i) => h("option", { value: `${g}:${i}` }, text)))));
+        const pick = (label, done, kinds) => h("select", { "aria-label": label, onchange: (e) => { const [group, i] = e.target.value.split(":"); done(groups[group][i]); draw(); } }, h("option", { value: "" }, label), kinds.filter((g) => groups[g].length).map((g) => h("optgroup", { label: tr(g) }, groups[g].map(([, text], i) => h("option", { value: `${g}:${i}` }, text)))));
         box.replaceChildren(h("ol", {}, rows.map((row, i) => h("li", {}, h("span", {}, titleOf(items, row)), h("div", { class: "tools" },
-          i > 0 && iconButton("up", "Nach oben", () => move(i, i - 1)), i < rows.length - 1 && iconButton("down", "Nach unten", () => move(i, i + 1)),
-          iconButton("close", "Entfernen", () => { items.splice(row.at, row.count); draw(); })),
-          !row.song && items[row.at].length < 5 && pick("Direkt danach …", ([, , add]) => items[row.at].push(add[0][0]), ["Ansagen", "Spots"])))),
-          Object.values(groups).some((g) => g.length) ? pick("Titel hinzufügen …", ([, , add]) => items.push(...structuredClone(add).slice(0, 100 - items.length)), ["Musik", "Spots", "Ansagen"]) : h("p", { class: "dim" }, "Dafür brauchst du zuerst Musik, Spots oder Ansagen, siehe Ansagen."));
+          i > 0 && iconButton("up", tr`Nach oben`, () => move(i, i - 1)), i < rows.length - 1 && iconButton("down", tr`Nach unten`, () => move(i, i + 1)),
+          iconButton("close", tr`Entfernen`, () => { items.splice(row.at, row.count); draw(); })),
+          !row.song && items[row.at].length < 5 && pick(tr`Direkt danach …`, ([, , add]) => items[row.at].push(add[0][0]), ["Ansagen", "Spots"])))),
+          Object.values(groups).some((g) => g.length) ? pick(tr`Titel hinzufügen …`, ([, , add]) => items.push(...structuredClone(add).slice(0, 100 - items.length)), ["Musik", "Spots", "Ansagen"]) : h("p", { class: "dim" }, tr`Dafür brauchst du zuerst Musik, Spots oder Ansagen, siehe Ansagen.`));
       };
       draw(); return box;
     }
     function listDialog(entry) {
       const list = entry ? structuredClone(entry) : { id: newId(), name: "", order: "songs", first: false, items: [], inserts: [] };
       const inserts = h("div", { class: "inserts" }), option = (value, text, on) => h("option", { value, selected: value === on }, text);
-      const first = h("label", { class: "check", hidden: list.order !== "shuffle" }, h("input", { type: "checkbox", checked: list.first, onchange: (e) => { list.first = e.target.checked; } }), "Der erste Titel läuft immer zuerst");
-      const draw = () => inserts.replaceChildren(...list.inserts.map((insert, i) => h("fieldset", { class: "insert" }, h("legend", {}, "Dazwischen einstreuen"), h("div", { class: "fields" },
-        h("label", {}, "Nach jedem wievielten Titel", h("input", { type: "number", min: 1, max: 50, required: true, value: insert.every, oninput: (e) => { insert.every = Number(e.target.value); } })),
-        h("label", {}, "Reihenfolge", h("select", { onchange: (e) => { insert.order = e.target.value; } }, option("shuffle", "Zufällig", insert.order), option("list", "Der Reihe nach", insert.order), option("once", "Der Reihe nach, nur einmal", insert.order))),
-        iconButton("trash", "Einlage entfernen", () => { list.inserts.splice(i, 1); draw(); }, "delete")), titles(insert.items))),
-        list.inserts.length < 4 && h("button", { type: "button", class: "btn add", onclick: () => { list.inserts.push({ every: 1, order: "shuffle", items: [] }); draw(); } }, icon("plus"), "Etwas einstreuen"));
+      const first = h("label", { class: "check", hidden: list.order !== "shuffle" }, h("input", { type: "checkbox", checked: list.first, onchange: (e) => { list.first = e.target.checked; } }), tr`Der erste Titel läuft immer zuerst`);
+      const draw = () => inserts.replaceChildren(...list.inserts.map((insert, i) => h("fieldset", { class: "insert" }, h("legend", {}, tr`Dazwischen einstreuen`), h("div", { class: "fields" },
+        h("label", {}, tr`Nach jedem wievielten Titel`, h("input", { type: "number", min: 1, max: 50, required: true, value: insert.every, oninput: (e) => { insert.every = Number(e.target.value); } })),
+        h("label", {}, tr`Reihenfolge`, h("select", { onchange: (e) => { insert.order = e.target.value; } }, option("shuffle", tr`Zufällig`, insert.order), option("list", tr`Der Reihe nach`, insert.order), option("once", tr`Der Reihe nach, nur einmal`, insert.order))),
+        iconButton("trash", tr`Einlage entfernen`, () => { list.inserts.splice(i, 1); draw(); }, "delete")), titles(insert.items))),
+        list.inserts.length < 4 && h("button", { type: "button", class: "btn add", onclick: () => { list.inserts.push({ every: 1, order: "shuffle", items: [] }); draw(); } }, icon("plus"), tr`Etwas einstreuen`));
       draw();
-      dialog(entry ? "Wiedergabeliste bearbeiten" : "Neue Wiedergabeliste", [
-        h("div", { class: "choices" }, field("Name", { name: "name", required: true, maxlength: 60, value: list.name }), h("label", {}, "Reihenfolge", h("select", { onchange: (e) => { list.order = e.target.value; first.hidden = list.order !== "shuffle"; } }, option("songs", "Zufällig, Lieder am Stück", list.order), option("shuffle", "Zufällig, alle Teile gemischt", list.order), option("list", "Der Reihe nach", list.order)))),
-        h("fieldset", {}, h("legend", {}, "Titel"), titles(list.items)), first, inserts],
+      dialog(entry ? tr`Wiedergabeliste bearbeiten` : tr`Neue Wiedergabeliste`, [
+        h("div", { class: "choices" }, field("Name", { name: "name", required: true, maxlength: 60, value: list.name }), h("label", {}, tr`Reihenfolge`, h("select", { onchange: (e) => { list.order = e.target.value; first.hidden = list.order !== "shuffle"; } }, option("songs", tr`Zufällig, Lieder am Stück`, list.order), option("shuffle", tr`Zufällig, alle Teile gemischt`, list.order), option("list", tr`Der Reihe nach`, list.order)))),
+        h("fieldset", {}, h("legend", {}, tr`Titel`), titles(list.items)), first, inserts],
       (form) => {
         const config = now(); // frisch, sonst stuende sie nach einer Fehlermeldung doppelt darin
         list.name = form.get("name").trim().replace(/\s+/g, " ");
         config.lists = entry ? config.lists.map((l) => l.id === list.id ? list : l) : [...config.lists, list];
-        return saveDraft(config, noteOr(`Liste „${list.name}“ ${entry ? "geändert" : "hinzugefügt"}`.slice(0, 60)));
-      }, { label: "Als Entwurf speichern" }).classList.add("wide");
+        return saveDraft(config, noteOr(tr`Liste „${list.name}“ ${entry ? tr`geändert` : tr`hinzugefügt`}`.slice(0, 60)));
+      }, { label: tr`Als Entwurf speichern` }).classList.add("wide");
     }
     const inSteps = (steps, test) => steps.some((s) => test(s) || [s.steps, s.busy, ...Object.values(s.keys || {}), s.none, s.wrong, ...(s.ways || []).map((w) => w.steps), s.else].some((l) => l && inSteps(l, test)));
     const usedIn = (config, test) => config.flows.filter((f) => inSteps([...f.steps, ...f.end], test)).map((f) => f.name);
     function dropList(list) {
       const config = now(), users = usedIn(config, (s) => s.list === list.id);
-      if (users.length) return toast(`„${list.name}“ wird noch benutzt: ${users.join(", ")}.`);
-      drop("lists", list, `Liste „${list.name}“ gelöscht`.slice(0, 60));
+      if (users.length) return toast(tr`„${list.name}“ wird noch benutzt: ${users.join(", ")}.`);
+      drop("lists", list, tr`Liste „${list.name}“ gelöscht`.slice(0, 60));
     }
     function listsPanel() {
       const config = now();
-      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Wiedergabelisten"), config.lists.length < 30 && iconButton("plus", "Wiedergabeliste hinzufügen", () => listDialog())), config.lists.length ? h("ul", { class: "rows items" },
-        config.lists.map((l) => item(l.name, `${rowsOf(l.items).map((r) => titleOf(l.items, r)).join(", ").slice(0, 90)}${l.inserts.length ? ", mit Einlagen" : ""}`, iconButton("edit", "Liste bearbeiten", () => listDialog(l)), iconButton("trash", "Liste löschen", () => dropList(l), "delete")))) : empty("Musik, Spots und Ansagen, die nacheinander laufen, zum Beispiel beim Warten."));
+      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Wiedergabelisten`), config.lists.length < 30 && iconButton("plus", tr`Wiedergabeliste hinzufügen`, () => listDialog())), config.lists.length ? h("ul", { class: "rows items" },
+        config.lists.map((l) => item(l.name, `${rowsOf(l.items).map((r) => titleOf(l.items, r)).join(", ").slice(0, 90)}${l.inserts.length ? tr`, mit Einlagen` : ""}`, iconButton("edit", tr`Liste bearbeiten`, () => listDialog(l)), iconButton("trash", tr`Liste löschen`, () => dropList(l), "delete")))) : empty(tr`Musik, Spots und Ansagen, die nacheinander laufen, zum Beispiel beim Warten.`));
     }
     function timesPanel(texts) {
       const config = now();
-      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Zeiten"), config.times.length < 10 && iconButton("plus", "Zeit hinzufügen", () => timeDialog())), config.times.length ? h("ul", { class: "rows items" },
-        config.times.map((t, i) => item(t.name, texts[i][1].slice(t.name.length + 2), iconButton("edit", "Zeit bearbeiten", () => timeDialog(t)), iconButton("trash", "Zeit entfernen", () => drop("times", t, "Zeit entfernt"), "delete")))) : empty("Ohne Zeiten gilt rund um die Uhr dasselbe."));
+      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Zeiten`), config.times.length < 10 && iconButton("plus", tr`Zeit hinzufügen`, () => timeDialog())), config.times.length ? h("ul", { class: "rows items" },
+        config.times.map((t, i) => item(t.name, texts[i][1].slice(t.name.length + 2), iconButton("edit", tr`Zeit bearbeiten`, () => timeDialog(t)), iconButton("trash", tr`Zeit entfernen`, () => drop("times", t, tr`Zeit entfernt`), "delete")))) : empty(tr`Ohne Zeiten gilt rund um die Uhr dasselbe.`));
     }
     function mailDialog() {
       const { settings: m, password } = data.mail;
-      dialog("E-Mail bei neuer Voicemail", [
-        h("label", { class: "check" }, h("input", { type: "checkbox", name: "on", checked: m.on || !m.host }), "E-Mail verschicken"),
-        field("An", { name: "to", required: true, maxlength: 400, value: m.to.join(", "), placeholder: "du@example.org" }, "Mehrere Adressen mit Komma trennen."),
-        h("label", { class: "check" }, h("input", { type: "checkbox", name: "attach", checked: m.attach }), "Nachricht als Tondatei anhängen"),
-        h("fieldset", { class: "choices" }, h("legend", {}, "Postfach, das verschickt"), field("Postausgangsserver (SMTP)", { name: "host", required: true, maxlength: 200, autocapitalize: "none", placeholder: "smtp.example.org", value: m.host }),
+      dialog(tr`E-Mail bei neuer Voicemail`, [
+        h("label", { class: "check" }, h("input", { type: "checkbox", name: "on", checked: m.on || !m.host }), tr`E-Mail verschicken`),
+        field(tr`An`, { name: "to", required: true, maxlength: 400, value: m.to.join(", "), placeholder: "du@example.org" }, tr`Mehrere Adressen mit Komma trennen.`),
+        h("label", { class: "check" }, h("input", { type: "checkbox", name: "attach", checked: m.attach }), tr`Nachricht als Tondatei anhängen`),
+        h("fieldset", { class: "choices" }, h("legend", {}, tr`Postfach, das verschickt`), field(tr`Postausgangsserver (SMTP)`, { name: "host", required: true, maxlength: 200, autocapitalize: "none", placeholder: "smtp.example.org", value: m.host }),
           h("label", {}, "Port", h("select", { name: "port" }, [[465, "465 (TLS)"], [587, "587 (STARTTLS)"]].map(([v, text]) => h("option", { value: v, selected: v === m.port }, text)))),
-          field("Absenderadresse", { name: "from", type: "email", required: true, maxlength: 200, value: m.from }), field("Benutzername", { name: "user", required: true, maxlength: 200, autocapitalize: "none", value: m.user, placeholder: "Oft die Adresse" })),
-        field("Kennwort", { name: "password", type: "password", maxlength: 200, autocomplete: "new-password", placeholder: password ? "Leer lassen, um es zu behalten" : undefined }, "Viele Anbieter verlangen ein eigenes App-Kennwort. Es lässt sich nicht mehr anzeigen."),
+          field(tr`Absenderadresse`, { name: "from", type: "email", required: true, maxlength: 200, value: m.from }), field(tr`Benutzername`, { name: "user", required: true, maxlength: 200, autocapitalize: "none", value: m.user, placeholder: tr`Oft die Adresse` })),
+        field(tr`Kennwort`, { name: "password", type: "password", maxlength: 200, autocomplete: "new-password", placeholder: password ? tr`Leer lassen, um es zu behalten` : undefined }, tr`Viele Anbieter verlangen ein eigenes App-Kennwort. Es lässt sich nicht mehr anzeigen.`),
         h("label", {}, "TOTP-Code", h("input", { name: "code", class: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9 ]{6,7}", maxlength: 7, required: true }))],
       async (form) => {
         const text = (k) => form.get(k).trim();
         take(await request("/api/mail/save", { code: form.get("code"), password: form.get("password"), value: { on: form.has("on"), attach: form.has("attach"), host: text("host").toLowerCase(), port: Number(form.get("port")), user: text("user"), from: text("from"), to: text("to").split(/[,;\s]+/).filter(Boolean) } }));
-        toast("Gespeichert. Probier es mit einer Testnachricht aus.");
+        toast(tr`Gespeichert. Probier es mit einer Testnachricht aus.`);
       }).classList.add("wide");
     }
     function mailPanel() {
       const { settings: m, last } = data.mail;
-      const test = h("button", { type: "button", class: "btn", "data-right": "publish", onclick: async () => { test.disabled = true; try { take(await request("/api/mail/test", {})); toast(`Testnachricht an ${m.to.join(", ")} verschickt`); } catch (err) { toast(err.message); test.disabled = false; } } }, "Testnachricht senden");
-      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, "E-Mail bei Voicemail"), h("span", { "data-right": "publish" }, iconButton("edit", "E-Mail einstellen", mailDialog))), h("div", { class: "note-box" },
-        h("p", {}, m.on ? `Geht an ${m.to.join(", ")}${m.attach ? ", mit Tondatei" : ""}.` : "Ausgeschaltet."),
-        last && h("p", { class: last.ok ? "dim" : "error" }, last.ok ? `Zuletzt verschickt: ${when(last.time * 1000)}` : `${when(last.time * 1000)}: ${last.error}`), m.host ? test : null));
+      const test = h("button", { type: "button", class: "btn", "data-right": "publish", onclick: async () => { test.disabled = true; try { take(await request("/api/mail/test", {})); toast(tr`Testnachricht an ${m.to.join(", ")} verschickt`); } catch (err) { toast(err.message); test.disabled = false; } } }, tr`Testnachricht senden`);
+      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`E-Mail bei Voicemail`), h("span", { "data-right": "publish" }, iconButton("edit", tr`E-Mail einstellen`, mailDialog))), h("div", { class: "note-box" },
+        h("p", {}, m.on ? tr`Geht an ${m.to.join(", ")}${m.attach ? tr`, mit Tondatei` : ""}.` : tr`Ausgeschaltet.`),
+        last && h("p", { class: last.ok ? "dim" : "error" }, last.ok ? tr`Zuletzt verschickt: ${when(last.time * 1000)}` : `${when(last.time * 1000)}: ${last.error}`), m.host ? test : null));
     }
     function phonesPanel() {
       const config = now();
-      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Haustelefone"), iconButton("plus", "Haustelefon hinzufügen", () => phoneDialog())), h("ul", { class: "rows items" },
-        config.phones.map((p) => item(p.name, p.number, iconButton("edit", "Haustelefon bearbeiten", () => phoneDialog(p)), config.phones.length > 1 && iconButton("trash", "Haustelefon entfernen", () => drop("phones", p, "Haustelefon entfernt"), "delete")))));
+      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Haustelefone`), iconButton("plus", tr`Haustelefon hinzufügen`, () => phoneDialog())), h("ul", { class: "rows items" },
+        config.phones.map((p) => item(p.name, p.number, iconButton("edit", tr`Haustelefon bearbeiten`, () => phoneDialog(p)), config.phones.length > 1 && iconButton("trash", tr`Haustelefon entfernen`, () => drop("phones", p, tr`Haustelefon entfernt`), "delete")))));
     }
 
     // Zeilenweiser Vergleich je Abschnitt
@@ -936,30 +942,30 @@
         for (let i = 0, j = 0; i < a.length || j < b.length;) {
           if (i < a.length && j < b.length && a[i] === b[j]) { i++; j++; } else if (j >= b.length || (i < a.length && best[i + 1][j] >= best[i][j + 1])) lines.push(["gone", a[i++]]); else lines.push(["new", b[j++]]);
         }
-        if (lines.length) out.push(h("li", {}, h("strong", {}, title), h("ul", {}, lines.map(([kind, text]) => h("li", { class: kind }, h("span", { class: "sr" }, kind === "new" ? "Neu: " : "Entfällt: "), text.trim())))));
+        if (lines.length) out.push(h("li", {}, h("strong", {}, title), h("ul", {}, lines.map(([kind, text]) => h("li", { class: kind }, h("span", { class: "sr" }, kind === "new" ? tr`Neu: ` : tr`Entfällt: `), text.trim())))));
       }
-      return out.length ? h("ul", { class: "changes" }, out) : h("p", { class: "dim" }, "Der Entwurf gleicht der aktiven Version.");
+      return out.length ? h("ul", { class: "changes" }, out) : h("p", { class: "dim" }, tr`Der Entwurf gleicht der aktiven Version.`);
     }
     function publishDialog() {
-      dialog("Entwurf veröffentlichen?", [h("p", {}, "Die Änderungen gelten ab dem nächsten Anruf. Die jetzige Version bleibt erhalten und lässt sich zurückholen. Bei geänderten Anschlüssen wartet Kerberos bis zu 20 Sekunden auf die Anmeldung an der Fritzbox."),
+      dialog(tr`Entwurf veröffentlichen?`, [h("p", {}, tr`Die Änderungen gelten ab dem nächsten Anruf. Die jetzige Version bleibt erhalten und lässt sich zurückholen. Bei geänderten Anschlüssen wartet Kerberos bis zu 20 Sekunden auf die Anmeldung an der Fritzbox.`),
         h("label", {}, "TOTP-Code", h("input", { name: "code", class: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9 ]{6,7}", maxlength: 7, required: true }))],
-      (form) => send("publish", { code: form.get("code") }, "Veröffentlicht, gilt ab dem nächsten Anruf"), { label: "Veröffentlichen" }).querySelector("[name=code]").focus();
+      (form) => send("publish", { code: form.get("code") }, tr`Veröffentlicht, gilt ab dem nächsten Anruf`), { label: tr`Veröffentlichen` }).querySelector("[name=code]").focus();
     }
-    const when = (iso) => { const t = new Date(iso); return `${day(t)}, ${time(t)} Uhr`; };
+    const when = (iso) => { const t = new Date(iso); return tr`${day(t)}, ${time(t)} Uhr`; };
     const block = (b, ...tools) => h("section", { class: "panel" }, h("header", {}, h("h2", {}, b.title), tools.length ? h("div", { class: "tools" }, tools) : null), h("ol", { class: "steps" }, b.lines.map(([d, text]) => h("li", { class: `d${Math.min(d, 6)}` }, text))));
     function fill() {
       if (editing) return editor();
       const { active, draft, problems, versions } = data;
-      if (!active) return body.replaceChildren(empty("Die Einrichtung fehlt oder ist beschädigt. Ein Neustart des Asterisk-Containers legt sie neu an."));
-      const shownAbout = (draft || active).about, general = shownAbout.filter((b) => !b.flow && b.title !== "Zuordnung"), flows = shownAbout.filter((b) => b.flow);
-      body.replaceChildren(draft ? h("section", { class: "panel draft" }, h("header", {}, h("h2", {}, "Entwurf, noch nicht aktiv", h("small", { class: "dim" }, [draft.note, draft.user, when(draft.time)].filter(Boolean).join(" · "))),
-        h("div", { class: "tools" }, h("button", { type: "button", class: "btn", onclick: () => dialog("Entwurf verwerfen?", h("p", {}, "Die aktive Version bleibt, wie sie ist."), () => send("discard", {}, "Entwurf verworfen"), { label: "Verwerfen", danger: true }) }, "Verwerfen"),
-          h("button", { type: "button", class: "primary", "data-right": "publish", disabled: problems.length > 0, onclick: publishDialog }, "Veröffentlichen"))),
-      h("div", { class: "area", "data-scroll": "changes", tabindex: 0, role: "region", "aria-label": "Änderungen" }, problems.length ? h("ul", { class: "problems" }, problems.map((x) => h("li", {}, x))) : null, difference(active.about, draft.about))) : "",
-      h("div", { class: "detail" }, h("div", { class: "stack", "data-scroll": "flows", tabindex: 0, role: "region", "aria-label": "Regeln und Abläufe" }, rulesPanel(), flows.map((b) => block(b, iconButton("edit", "Ablauf bearbeiten", () => openFlow(b.flow)), iconButton("copy", "Ablauf kopieren", () => copyFlow(b.flow)), iconButton("trash", "Ablauf löschen", () => dropFlow(b.flow), "delete")))),
-        h("div", { class: "stack", "data-scroll": "general", tabindex: 0, role: "region", "aria-label": "Allgemeines und Versionen" }, general.map((b) => b.title === "Zeiten" ? timesPanel(b.lines) : b.title === "Anschlüsse" ? linesPanel() : b.title === "Haustelefone" ? phonesPanel() : b.title === "Wiedergabelisten" ? listsPanel() : block(b)), mailPanel(),
-          h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Versionen")), h("ul", { class: "rows versions" }, versions.map((v) => h("li", {}, h("div", { class: "who" }, h("strong", {}, `Version ${v.version}`, v.version === active.version ? h("span", { class: "badge whitelist" }, "Aktiv") : null), h("span", {}, when(v.time), v.user && ` · ${v.user}`), v.note && h("span", { class: "note" }, v.note)),
-            v.version === active.version ? null : iconButton("undo", `Version ${v.version} als Entwurf zurückholen`, () => replacing(() => send("restore", { version: v.version }, `Version ${v.version} ist jetzt der Entwurf`))))))))));
+      if (!active) return body.replaceChildren(empty(tr`Die Einrichtung fehlt oder ist beschädigt. Ein Neustart des Asterisk-Containers legt sie neu an.`));
+      const shownAbout = (draft || active).about, general = shownAbout.filter((b) => !b.flow && b.key !== "routes"), flows = shownAbout.filter((b) => b.flow);
+      body.replaceChildren(draft ? h("section", { class: "panel draft" }, h("header", {}, h("h2", {}, tr`Entwurf, noch nicht aktiv`, h("small", { class: "dim" }, [draft.note, draft.user, when(draft.time)].filter(Boolean).join(" · "))),
+        h("div", { class: "tools" }, h("button", { type: "button", class: "btn", onclick: () => dialog(tr`Entwurf verwerfen?`, h("p", {}, tr`Die aktive Version bleibt, wie sie ist.`), () => send("discard", {}, tr`Entwurf verworfen`), { label: tr`Verwerfen`, danger: true }) }, tr`Verwerfen`),
+          h("button", { type: "button", class: "primary", "data-right": "publish", disabled: problems.length > 0, onclick: publishDialog }, tr`Veröffentlichen`))),
+      h("div", { class: "area", "data-scroll": "changes", tabindex: 0, role: "region", "aria-label": tr`Änderungen` }, problems.length ? h("ul", { class: "problems" }, problems.map((x) => h("li", {}, x))) : null, difference(active.about, draft.about))) : "",
+      h("div", { class: "detail" }, h("div", { class: "stack", "data-scroll": "flows", tabindex: 0, role: "region", "aria-label": tr`Regeln und Abläufe` }, rulesPanel(), flows.map((b) => block(b, iconButton("edit", tr`Ablauf bearbeiten`, () => openFlow(b.flow)), iconButton("copy", tr`Ablauf kopieren`, () => copyFlow(b.flow)), iconButton("trash", tr`Ablauf löschen`, () => dropFlow(b.flow), "delete")))),
+        h("div", { class: "stack", "data-scroll": "general", tabindex: 0, role: "region", "aria-label": tr`Allgemeines und Versionen` }, general.map((b) => b.key === "times" ? timesPanel(b.lines) : b.key === "lines" ? linesPanel() : b.key === "phones" ? phonesPanel() : b.key === "lists" ? listsPanel() : block(b)), mailPanel(),
+          h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Versionen`)), h("ul", { class: "rows versions" }, versions.map((v) => h("li", {}, h("div", { class: "who" }, h("strong", {}, `Version ${v.version}`, v.version === active.version ? h("span", { class: "badge whitelist" }, tr`Aktiv`) : null), h("span", {}, when(v.time), v.user && ` · ${v.user}`), v.note && h("span", { class: "note" }, v.note)),
+            v.version === active.version ? null : iconButton("undo", tr`Version ${v.version} als Entwurf zurückholen`, () => replacing(() => send("restore", { version: v.version }, tr`Version ${v.version} ist jetzt der Entwurf`))))))))));
     }
   };
 
@@ -972,30 +978,30 @@
     const same = tone?.key === key; hushTone(); if (same) return;
     audio.pause(); hush();
     const context = new AudioContext(), source = context.createBufferSource(), mine = { key, context, source, done }; tone = mine;
-    try { source.buffer = await load(context); } catch { if (tone === mine) hushTone(); return toast("Die Ansage lässt sich nicht abspielen."); }
+    try { source.buffer = await load(context); } catch { if (tone === mine) hushTone(); return toast(tr`Die Ansage lässt sich nicht abspielen.`); }
     if (tone !== mine) return;
     source.connect(context.destination); source.onended = hushTone; source.start();
   }
   // Mono, 16 kHz, Stille am Rand weg, so laut wie die mitgelieferten Ansagen
   async function prepareTone(bytes, music) {
-    let decoded; try { decoded = await new OfflineAudioContext(1, 1, SOUND_RATE).decodeAudioData(bytes); } catch { throw new Error("Diese Datei enthält keinen lesbaren Ton."); }
+    let decoded; try { decoded = await new OfflineAudioContext(1, 1, SOUND_RATE).decodeAudioData(bytes); } catch { throw new Error(tr`Diese Datei enthält keinen lesbaren Ton.`); }
     let data = new Float32Array(decoded.length);
     for (let c = 0; c < decoded.numberOfChannels; c++) decoded.getChannelData(c).forEach((v, i) => { data[i] += v / decoded.numberOfChannels; });
     if (music) {
-      data = data.slice(0, SONG_MAX * SOUND_RATE); if (data.length < 10 * SOUND_RATE) throw new Error("Zu kurz, mindestens zehn Sekunden.");
+      data = data.slice(0, SONG_MAX * SOUND_RATE); if (data.length < 10 * SOUND_RATE) throw new Error(tr`Zu kurz, mindestens zehn Sekunden.`);
       return loudness(data, 0.079); // -22 dB wie die mitgelieferte Musik
     }
     const size = SOUND_RATE / 50, levels = [];
     for (let i = 0; i < data.length; i += size) { let sum = 0; const end = Math.min(i + size, data.length); for (let k = i; k < end; k++) sum += data[k] ** 2; levels.push(Math.sqrt(sum / (end - i))); }
     const limit = Math.max(0.002, levels.reduce((a, b) => Math.max(a, b), 0) * 0.06), first = levels.findIndex((v) => v > limit), last = levels.findLastIndex((v) => v > limit);
-    if (first < 0) throw new Error("Es ist nichts zu hören. Ist das richtige Mikrofon eingestellt?");
+    if (first < 0) throw new Error(tr`Es ist nichts zu hören. Ist das richtige Mikrofon eingestellt?`);
     data = data.slice(Math.max(0, first - 5) * size, (last + 13) * size);
-    if (data.length > SOUND_MAX * SOUND_RATE) throw new Error("Zu lang, höchstens zwei Minuten.");
-    if (data.length < SOUND_RATE * 0.3) throw new Error("Zu kurz.");
+    if (data.length > SOUND_MAX * SOUND_RATE) throw new Error(tr`Zu lang, höchstens zwei Minuten.`);
+    if (data.length < SOUND_RATE * 0.3) throw new Error(tr`Zu kurz.`);
     return loudness(data, 0.106); // -19,5 dB
   }
   function loudness(data, goal) {
-    const rms = Math.sqrt(data.reduce((sum, v) => sum + v * v, 0) / data.length); if (rms < 0.0005) throw new Error("Es ist nichts zu hören."); const gain = Math.min(goal / rms, 30);
+    const rms = Math.sqrt(data.reduce((sum, v) => sum + v * v, 0) / data.length); if (rms < 0.0005) throw new Error(tr`Es ist nichts zu hören.`); const gain = Math.min(goal / rms, 30);
     return data.map((v) => { const x = v * gain, a = Math.abs(x); return a <= 0.5 ? x : Math.sign(x) * (0.5 + 0.2 * Math.tanh((a - 0.5) / 0.2)); });
   }
   function toneFile(data) {
@@ -1008,19 +1014,19 @@
   }
   PAGES["/sounds/"] = (root) => {
     root.classList.add("fill");
-    const list = h("section", { class: "panel", "data-scroll": "list", tabindex: 0, "aria-label": "Ansagen" }), file = h("input", { type: "file", accept: "audio/*", hidden: true, onchange: () => { const f = file.files[0]; file.value = ""; if (f) soundDialog(f); } });
+    const list = h("section", { class: "panel", "data-scroll": "list", tabindex: 0, "aria-label": tr`Ansagen` }), file = h("input", { type: "file", accept: "audio/*", hidden: true, onchange: () => { const f = file.files[0]; file.value = ""; if (f) soundDialog(f); } });
     let sounds = null, gone = false; leave = () => { gone = true; hushTone(); };
-    root.append(head("Ansagen", h("button", { type: "button", class: "btn", onclick: () => file.click() }, icon("upload"), "Hochladen"), h("button", { type: "button", class: "primary", onclick: () => soundDialog() }, icon("mic"), "Aufnehmen"), file),
-      h("div", { class: "filters" }, searchBox("Name oder Text suchen")), list);
-    list.append(empty("Ansagen werden geladen …"));
+    root.append(head(tr`Ansagen`, h("button", { type: "button", class: "btn", onclick: () => file.click() }, icon("upload"), tr`Hochladen`), h("button", { type: "button", class: "primary", onclick: () => soundDialog() }, icon("mic"), tr`Aufnehmen`), file),
+      h("div", { class: "filters" }, searchBox(tr`Name oder Text suchen`)), list);
+    list.append(empty(tr`Ansagen werden geladen …`));
     const take = (d) => { sounds = d.sounds; if (!gone) update(); };
     request("/api/sounds").then((d) => { take(d); if (!gone) enter(); }).catch((err) => { if (!gone) list.replaceChildren(empty(err.message)); });
-    const GROUPS = [["Ansagen", (x) => x.kind === "ansage"], ["Spots", (x) => x.kind === "spot"], ["Musik", (x) => x.kind === "musik"]];
+    const GROUPS = [[tr`Ansagen`, (x) => x.kind === "ansage"], ["Spots", (x) => x.kind === "spot"], [tr`Musik`, (x) => x.kind === "musik"]];
     // Die Stuecke eines Lieds stehen in einer Zeile
     const joined = () => { const out = [], sets = {}; for (const x of sounds) { const m = x.kind === "musik" && x.name.match(/^(hold|song)-(\d+)$/); if (!m) { out.push(x); continue; } const key = `${m[1]}-${Math.floor(m[2] / 100)}`; if (!sets[key]) { sets[key] = { ...x, name: key, label: x.label.replace(/, Teil \d+$/, ""), seconds: 0, parts: [] }; out.push(sets[key]); } const all = sets[key]; all.parts.push(x.name); all.seconds += x.seconds; all.used = [...new Set([...all.used, ...x.used])]; } for (const x of Object.values(sets)) x.parts.sort((a, b) => a.split("-")[1] - b.split("-")[1]); return out; };
-    const face = (button, on) => { button.replaceChildren(icon(on ? "stop" : "play")); button.title = on ? "Beenden" : "Anhören"; button.setAttribute("aria-label", button.title); };
+    const face = (button, on) => { button.replaceChildren(icon(on ? "stop" : "play")); button.title = on ? tr`Beenden` : tr`Anhören`; button.setAttribute("aria-label", button.title); };
     function soundButton(x) {
-      const button = iconButton(tone?.key === x.name ? "stop" : "play", "Anhören", () => {
+      const button = iconButton(tone?.key === x.name ? "stop" : "play", tr`Anhören`, () => {
         playTone(x.name, async (context) => {
           const buffers = await Promise.all((x.parts || [x.name]).map(async (name) => { const response = await fetch(`/api/sounds/file/${name}`); if (!response.ok) throw new Error(); return context.decodeAudioData(await response.arrayBuffer()); }));
           const whole = context.createBuffer(1, buffers.reduce((n, b) => n + b.length, 0), context.sampleRate); let at = 0; for (const b of buffers) { whole.copyToChannel(b.getChannelData(0), 0, at); at += b.length; } return whole;
@@ -1033,15 +1039,15 @@
       let data = null, recorder = null, stream = null, timer = null, closed = false, last = null;
       const cut = (all) => { const count = Math.max(2, Math.round(all.length / SOUND_RATE / PIECE)), size = Math.ceil(all.length / count); return Array.from({ length: count }, (_, i) => all.subarray(i * size, (i + 1) * size)); };
       const kindOf = () => box.querySelector("[name=kind]").value;
-      const state = h("p", { class: "dim", role: "status" }), listenTo = h("button", { type: "button", class: "btn", hidden: true }, icon("play"), "Anhören"), meter = h("progress", { max: 1, value: 0, hidden: true, "aria-label": "Lautstärke" });
-      const record = h("button", { type: "button", class: "btn" }, icon("mic"), "Aufnahme starten");
-      const show = (on) => listenTo.replaceChildren(icon(on ? "stop" : "play"), on ? "Beenden" : "Anhören");
+      const state = h("p", { class: "dim", role: "status" }), listenTo = h("button", { type: "button", class: "btn", hidden: true }, icon("play"), tr`Anhören`), meter = h("progress", { max: 1, value: 0, hidden: true, "aria-label": tr`Lautstärke` });
+      const record = h("button", { type: "button", class: "btn" }, icon("mic"), tr`Aufnahme starten`);
+      const show = (on) => listenTo.replaceChildren(icon(on ? "stop" : "play"), on ? tr`Beenden` : tr`Anhören`);
       listenTo.onclick = () => { playTone("neu", async (context) => { const buffer = context.createBuffer(1, data.length, SOUND_RATE); buffer.copyToChannel(data, 0); return buffer; }, () => show(false)); show(tone?.key === "neu"); };
       const ready = () => { const go = box.querySelector(".buttons .primary"); if (go) go.disabled = !data; };
       async function use(blob) {
-        state.textContent = "Wird vorbereitet …"; data = null; ready();
+        state.textContent = tr`Wird vorbereitet …`; data = null; ready();
         last = blob; const music = kindOf().startsWith("musik");
-        try { data = await prepareTone(await blob.arrayBuffer(), music); state.textContent = music ? `Fertig, ${clock(data.length / SOUND_RATE)} lang, wird in ${cut(data).length} Stücke geteilt.` : `Fertig, ${clock(data.length / SOUND_RATE)} lang. Stille am Rand ist entfernt, die Lautstärke angepasst.`; } catch (err) { state.textContent = err.message; }
+        try { data = await prepareTone(await blob.arrayBuffer(), music); state.textContent = music ? tr`Fertig, ${clock(data.length / SOUND_RATE)} lang, wird in ${cut(data).length} Stücke geteilt.` : tr`Fertig, ${clock(data.length / SOUND_RATE)} lang. Stille am Rand ist entfernt, die Lautstärke angepasst.`; } catch (err) { state.textContent = err.message; }
         if (!closed) { listenTo.hidden = !data; ready(); }
       }
       const release = () => { clearInterval(timer); stream?.getTracks().forEach((t) => t.stop()); stream = null; meter.hidden = true; };
@@ -1050,64 +1056,64 @@
         hushTone(); hush(); audio.pause(); record.disabled = true;
         try {
           stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
-        } catch (err) { record.disabled = false; state.textContent = err.name === "NotAllowedError" ? "Der Browser darf das Mikrofon nicht benutzen. Bitte in den Einstellungen der Seite erlauben." : "Kein Mikrofon gefunden."; return; }
+        } catch (err) { record.disabled = false; state.textContent = err.name === "NotAllowedError" ? tr`Der Browser darf das Mikrofon nicht benutzen. Bitte in den Einstellungen der Seite erlauben.` : tr`Kein Mikrofon gefunden.`; return; }
         if (closed) return release();
         const chunks = [], context = new AudioContext(), look = context.createAnalyser(), wave = new Float32Array(look.fftSize); context.createMediaStreamSource(stream).connect(look);
         recorder = new MediaRecorder(stream); const began = Date.now(); data = null; listenTo.hidden = true; ready();
         recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-        recorder.onstop = () => { release(); context.close(); record.replaceChildren(icon("mic"), "Neu aufnehmen"); if (!closed) use(new Blob(chunks, { type: recorder.mimeType })); };
-        recorder.start(); record.disabled = false; record.replaceChildren(icon("stop"), "Aufnahme beenden"); meter.hidden = false;
-        timer = setInterval(() => { const sec = (Date.now() - began) / 1000; look.getFloatTimeDomainData(wave); meter.value = Math.min(1, Math.sqrt(wave.reduce((a, v) => a + v * v, 0) / wave.length) * 5); state.textContent = `Aufnahme läuft, ${clock(sec)}`; if (sec >= SOUND_MAX) recorder.stop(); }, 100);
+        recorder.onstop = () => { release(); context.close(); record.replaceChildren(icon("mic"), tr`Neu aufnehmen`); if (!closed) use(new Blob(chunks, { type: recorder.mimeType })); };
+        recorder.start(); record.disabled = false; record.replaceChildren(icon("stop"), tr`Aufnahme beenden`); meter.hidden = false;
+        timer = setInterval(() => { const sec = (Date.now() - began) / 1000; look.getFloatTimeDomainData(wave); meter.value = Math.min(1, Math.sqrt(wave.reduce((a, v) => a + v * v, 0) / wave.length) * 5); state.textContent = tr`Aufnahme läuft, ${clock(sec)}`; if (sec >= SOUND_MAX) recorder.stop(); }, 100);
       };
-      const box = dialog(source ? "Ansage hochladen" : "Ansage aufnehmen", [
+      const box = dialog(source ? tr`Ansage hochladen` : tr`Ansage aufnehmen`, [
         h("div", { class: "booth" }, !source && record, listenTo, meter, state),
-        h("label", {}, "Art", h("select", { name: "kind", onchange: () => { if (last) use(last); } }, [["ansage", "Ansage"], ["hinweis", "Ansage mit Hinweis auf die Aufzeichnung"], ["spot", "Spot"], ...(source ? [["musik", "Musik"]] : [])].map(([value, text]) => h("option", { value }, text)))),
+        h("label", {}, tr`Art`, h("select", { name: "kind", onchange: () => { if (last) use(last); } }, [["ansage", tr`Ansage`], ["hinweis", tr`Ansage mit Hinweis auf die Aufzeichnung`], ["spot", "Spot"], ...(source ? [["musik", tr`Musik`]] : [])].map(([value, text]) => h("option", { value }, text)))),
         h("label", {}, "Name", h("input", { name: "label", required: true, maxlength: 60, autocomplete: "off", value: source ? source.name.replace(/\.\w+$/, "").slice(0, 60) : undefined })),
-        h("label", {}, "Text", h("textarea", { name: "text", rows: 3, maxlength: 1000, placeholder: "Was ist zu hören? Steht später in den Anrufdetails." })),
+        h("label", {}, "Text", h("textarea", { name: "text", rows: 3, maxlength: 1000, placeholder: tr`Was ist zu hören? Steht später in den Anrufdetails.` })),
       ], async (form) => {
         const values = Object.fromEntries(form);
         if (!values.kind.startsWith("musik")) take(await request("/api/sounds/add", { ...values, audio: toneFile(data) }));
         else {
           const parts = cut(data); let set;
           for (const [i, part] of parts.entries()) {
-            state.textContent = `Stück ${i + 1} von ${parts.length} wird gespeichert …`;
+            state.textContent = tr`Stück ${i + 1} von ${parts.length} wird gespeichert …`;
             const answer = await request("/api/sounds/add", { ...values, label: `${values.label.slice(0, 48)}, Teil ${i + 1}`, set, audio: toneFile(part) });
             set ??= Math.floor(Number(answer.name.split("-")[1]) / 100); if (i === parts.length - 1) take(answer);
           }
         }
-        toast("Gespeichert. Einsetzen kannst du sie unter Einrichtung.");
+        toast(tr`Gespeichert. Einsetzen kannst du sie unter Einrichtung.`);
       });
       box.addEventListener("close", () => { closed = true; if (recorder?.state === "recording") recorder.stop(); release(); if (tone?.key === "neu") hushTone(); });
-      ready(); if (source) use(source); else state.textContent = "Am besten in einem ruhigen Raum, eine Handbreit vom Mikrofon entfernt.";
+      ready(); if (source) use(source); else state.textContent = tr`Am besten in einem ruhigen Raum, eine Handbreit vom Mikrofon entfernt.`;
     }
-    const editSound = (x) => dialog("Ansage bearbeiten", [h("label", {}, "Name", h("input", { name: "label", required: true, maxlength: 60, autocomplete: "off", value: x.label })), (() => { const area = h("textarea", { name: "text", rows: 4, maxlength: 1000 }); area.value = x.text; return h("label", {}, "Text", area); })()],
+    const editSound = (x) => dialog(tr`Ansage bearbeiten`, [h("label", {}, "Name", h("input", { name: "label", required: true, maxlength: 60, autocomplete: "off", value: x.label })), (() => { const area = h("textarea", { name: "text", rows: 4, maxlength: 1000 }); area.value = x.text; return h("label", {}, "Text", area); })()],
       async (form) => {
         const { label, text } = Object.fromEntries(form), parts = x.parts || [x.name];
         for (const [i, name] of parts.entries()) { const answer = await request("/api/sounds/edit", { name, text, label: x.parts ? `${label.trim().slice(0, 48)}, Teil ${i + 1}` : label }); if (i === parts.length - 1) take(answer); }
-        toast("Gespeichert");
+        toast(tr`Gespeichert`);
       });
-    const removeSound = (x) => x.used.length ? toast(`Wird noch benutzt: ${x.used.join(", ")}. Bitte zuerst dort ersetzen und veröffentlichen.`) : dialog(x.parts ? "Musik löschen?" : "Ansage löschen?", h("p", {}, `${x.label}. Das lässt sich nicht rückgängig machen. Ältere Versionen der Einrichtung, die sie benutzen, lassen sich danach nicht mehr veröffentlichen, und in alten Anrufdetails fehlt sie.`),
-      async () => { for (const name of [...(x.parts || [x.name])].reverse()) take(await request("/api/sounds/delete", { name })); toast(x.parts ? "Musik gelöscht" : "Ansage gelöscht"); }, { label: "Löschen", danger: true });
+    const removeSound = (x) => x.used.length ? toast(tr`Wird noch benutzt: ${x.used.join(", ")}. Bitte zuerst dort ersetzen und veröffentlichen.`) : dialog(x.parts ? tr`Musik löschen?` : tr`Ansage löschen?`, h("p", {}, tr`${x.label}. Das lässt sich nicht rückgängig machen. Ältere Versionen der Einrichtung, die sie benutzen, lassen sich danach nicht mehr veröffentlichen, und in alten Anrufdetails fehlt sie.`),
+      async () => { for (const name of [...(x.parts || [x.name])].reverse()) take(await request("/api/sounds/delete", { name })); toast(x.parts ? tr`Musik gelöscht` : tr`Ansage gelöscht`); }, { label: tr`Löschen`, danger: true });
     return () => {
       if (!sounds) return;
       const found = joined().filter((x) => matches(x.label, x.text, x.name)), out = [];
       for (const [title, test] of GROUPS) {
         const some = found.filter(test); if (!some.length) continue;
         out.push(h("div", { class: "group" }, title), h("ul", { class: "rows" }, some.map((x) => h("li", { class: "row-sound" }, soundButton(x),
-          h("div", { class: "who" }, h("strong", {}, x.label), x.text && h("span", {}, x.text), h("small", { class: "dim" }, [x.used.length ? `Zu hören in: ${x.used.join(", ")}` : "Nicht verwendet", x.notice && "Hinweis auf die Aufzeichnung"].filter(Boolean).join(" · "))),
+          h("div", { class: "who" }, h("strong", {}, x.label), x.text && h("span", {}, x.text), h("small", { class: "dim" }, [x.used.length ? tr`Zu hören in: ${x.used.join(", ")}` : tr`Nicht verwendet`, x.notice && tr`Hinweis auf die Aufzeichnung`].filter(Boolean).join(" · "))),
           h("span", { class: "num dim" }, clock(Math.max(1, Math.round(x.seconds)))),
-          h("div", { class: "tools" }, iconButton("edit", "Name und Text bearbeiten", () => editSound(x)), iconButton("trash", "Löschen", () => removeSound(x), "delete"))))));
+          h("div", { class: "tools" }, iconButton("edit", tr`Name und Text bearbeiten`, () => editSound(x)), iconButton("trash", tr`Löschen`, () => removeSound(x), "delete"))))));
       }
-      list.replaceChildren(...(out.length ? out : [empty("Keine Ansage passt dazu.")]));
+      list.replaceChildren(...(out.length ? out : [empty(tr`Keine Ansage passt dazu.`)]));
     };
   };
 
   function removeRecording(rec) {
     const start = new Date(rec.start * 1000);
-    dialog("Aufnahme löschen?", h("p", {}, `${member(rec.number)?.name || (rec.number ? pretty(rec.number) : rec.file)}, ${day(start)}, ${time(start)} Uhr. Das lässt sich nicht rückgängig machen.`), async () => {
+    dialog(tr`Aufnahme löschen?`, h("p", {}, tr`${member(rec.number)?.name || (rec.number ? pretty(rec.number) : rec.file)}, ${day(start)}, ${time(start)} Uhr. Das lässt sich nicht rückgängig machen.`), async () => {
       if (current?.file === rec.file) stop();
-      accept(await request("/api/recordings/delete", { file: rec.file })); toast("Aufnahme gelöscht");
-    }, { label: "Löschen", danger: true });
+      accept(await request("/api/recordings/delete", { file: rec.file })); toast(tr`Aufnahme gelöscht`);
+    }, { label: tr`Löschen`, danger: true });
   }
 
   // ---- Effekte: nur beim Betreten einer Seite, nie beim regelmaessigen Erneuern ----
@@ -1134,9 +1140,10 @@
 
   // ---- Navigation ohne Neuladen, damit die Wiedergabe weiterläuft ----
   const offline = h("p", { class: "offline", role: "alert", hidden: true }), view = h("div");
-  const mark = h("span", { class: "mark", "aria-hidden": "true" }), nav = h("nav", { "aria-label": "Bereiche" }, mark, Object.entries(VIEWS).map(([path, [text, sign]]) => h("a", { href: path, title: text, "data-right": NEEDS[path] }, icon(sign), h("span", {}, text))));
-  const source = () => h("a", { class: "source", href: SOURCE, target: "_blank", rel: "noreferrer" }, "Quelltext (AGPL)"); // am Handy unter dem Inhalt, sonst an der Seite
-  const logout = h("button", { type: "button", class: "logout", title: "Abmelden", onclick: async () => { try { await request("/api/logout", {}); location.assign("/login"); } catch (err) { toast(err.message); } } }, icon("logout"), h("span", {}, "Abmelden"));
+  const mark = h("span", { class: "mark", "aria-hidden": "true" }), nav = h("nav", { "aria-label": tr`Bereiche` }, mark, Object.entries(VIEWS).map(([path, [text, sign]]) => h("a", { href: path, title: text, "data-right": NEEDS[path] }, icon(sign), h("span", {}, text))));
+  const [other, language] = window.KERBEROS_TEXTS ? ["de", "Deutsch"] : ["en", "English"];
+  const source = () => h("p", { class: "source" }, h("a", { href: SOURCE, target: "_blank", rel: "noreferrer" }, tr`Quelltext (AGPL)`), h("a", { href: `/language/${other}`, lang: other }, language)); // am Handy unter dem Inhalt, sonst an der Seite
+  const logout = h("button", { type: "button", class: "logout", title: tr`Abmelden`, onclick: async () => { try { await request("/api/logout", {}); location.assign("/login"); } catch (err) { toast(err.message); } } }, icon("logout"), h("span", {}, tr`Abmelden`));
   document.getElementById("app").append(h("div", { class: "shell" }, h("aside", { class: "side" }, h("div", { class: "brand" }, h("img", { src: "/static/icon.svg", alt: "" }), BRAND), nav,
     source(), logout),
   h("main", { class: "content" }, offline, view, source())), player);

@@ -21,6 +21,8 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
+from sprache import tr
+
 
 FOLDER = os.environ.get("KERBEROS_DIR", "/etc/asterisk/kerberos")
 SOUNDS = os.environ.get("SOUNDS_DIR", "/var/lib/asterisk/sounds/de")
@@ -104,11 +106,11 @@ def check(config, sounds=None):
     except Invalid as err:
         return [str(err)]
     except RecursionError:
-        return ["Die Einrichtung ist zu tief verschachtelt."]
+        return [tr("Die Einrichtung ist zu tief verschachtelt.")]
 
 
 def fields(value, wanted, what):
-    need(isinstance(value, dict) and value.keys() == wanted, f"{what}: Aufbau ungültig.")
+    need(isinstance(value, dict) and value.keys() == wanted, tr("{0}: Aufbau ungültig.", what))
 
 
 def name_ok(value):
@@ -135,26 +137,26 @@ def password_ok(value):
 
 
 def line_title(line):
-    return line["name"] or f"Anschluss {line['id']}"
+    return line["name"] or tr("Anschluss {0}", line['id'])
 
 
 def lines_problems(config):
     problems, lines = [], config["lines"]
-    need(isinstance(config["fritzbox"], str) and isinstance(lines, list) and len(lines) <= MAX_LINES, "Anschlüsse: Aufbau ungültig.")
+    need(isinstance(config["fritzbox"], str) and isinstance(lines, list) and len(lines) <= MAX_LINES, tr("Anschlüsse: Aufbau ungültig."))
     if config["fritzbox"] and not private_address(config["fritzbox"]):
-        problems.append("Die Adresse der Fritzbox muss eine IPv4-Adresse im Heimnetz sein, zum Beispiel 192.168.178.1.")
+        problems.append(tr("Die Adresse der Fritzbox muss eine IPv4-Adresse im Heimnetz sein, zum Beispiel 192.168.178.1."))
     for line in lines:
-        fields(line, {"id", "name", "user", "password"}, "Anschluss")
-        need(whole(line["id"], 1, MAX_LINES) and (line["name"] == "" or name_ok(line["name"])), "Anschluss: Name ungültig.")
-        need(line["password"] == "" or matches(r"[0-9a-f]{8}", line["password"]), "Anschluss: Kennwort ungültig.")
+        fields(line, {"id", "name", "user", "password"}, tr("Anschluss"))
+        need(whole(line["id"], 1, MAX_LINES) and (line["name"] == "" or name_ok(line["name"])), tr("Anschluss: Name ungültig."))
+        need(line["password"] == "" or matches(r"[0-9a-f]{8}", line["password"]), tr("Anschluss: Kennwort ungültig."))
         if not user_ok(line["user"]):
-            need(isinstance(line["user"], str), "Anschluss: Benutzername ungültig.")
-            problems.append(f"{line_title(line)}: Der Benutzername darf nur aus 2 bis 32 Buchstaben, Ziffern, Punkt, Binde- und Unterstrich bestehen.")
-    for key, text in (("id", "Ein Anschluss ist doppelt."), ("user", "Zwei Anschlüsse haben denselben Benutzernamen. Jeder braucht ein eigenes IP-Telefon.")):
+            need(isinstance(line["user"], str), tr("Anschluss: Benutzername ungültig."))
+            problems.append(tr("{0}: Der Benutzername darf nur aus 2 bis 32 Buchstaben, Ziffern, Punkt, Binde- und Unterstrich bestehen.", line_title(line)))
+    for key, text in (("id", tr("Ein Anschluss ist doppelt.")), ("user", tr("Zwei Anschlüsse haben denselben Benutzernamen. Jeder braucht ein eigenes IP-Telefon."))):
         if len({line[key] for line in lines}) != len(lines):
             problems.append(text)
     if lines and not config["fritzbox"]:
-        problems.append("Die Adresse der Fritzbox fehlt.")
+        problems.append(tr("Die Adresse der Fritzbox fehlt."))
     return problems
 
 
@@ -165,87 +167,87 @@ def list_sounds(entry):
 def lists_problems(config):
     """Wiedergabeliste: items sind Titel, jeder eine Folge von Tondateien. inserts streuen nach jedem every-ten Titel etwas ein."""
     lists, problems = config["lists"], []
-    need(isinstance(lists, list) and len(lists) <= 30, "Wiedergabelisten: Aufbau ungültig.")
+    need(isinstance(lists, list) and len(lists) <= 30, tr("Wiedergabelisten: Aufbau ungültig."))
 
     def items_ok(items, title):
         need(isinstance(items, list) and len(items) <= 100 and all(isinstance(i, list) and 0 < len(i) <= 5 and all(matches(SOUND, s) for s in i) for i in items),
-             f"{title}: Titel ungültig oder nicht ausgewählt.")
+             tr("{0}: Titel ungültig oder nicht ausgewählt.", title))
         if not items:
-            problems.append(f"{title}: Die Liste ist leer.")
+            problems.append(tr("{0}: Die Liste ist leer.", title))
     for entry in lists:
-        fields(entry, {"id", "name", "order", "first", "items", "inserts"}, "Wiedergabeliste")
-        need(matches(ID, entry["id"]) and name_ok(entry["name"]), "Wiedergabeliste: Name ungültig.")
-        need(entry["order"] in ("songs", "list", "shuffle") and type(entry["first"]) is bool, f"{entry['name']}: Reihenfolge ungültig.")
+        fields(entry, {"id", "name", "order", "first", "items", "inserts"}, tr("Wiedergabeliste"))
+        need(matches(ID, entry["id"]) and name_ok(entry["name"]), tr("Wiedergabeliste: Name ungültig."))
+        need(entry["order"] in ("songs", "list", "shuffle") and type(entry["first"]) is bool, tr("{0}: Reihenfolge ungültig.", entry['name']))
         items_ok(entry["items"], entry["name"])
-        need(isinstance(entry["inserts"], list) and len(entry["inserts"]) <= 4, f"{entry['name']}: Einlagen ungültig.")
+        need(isinstance(entry["inserts"], list) and len(entry["inserts"]) <= 4, tr("{0}: Einlagen ungültig.", entry['name']))
         for insert in entry["inserts"]:
             fields(insert, {"every", "order", "items"}, f"{entry['name']}, Einlage")
-            need(whole(insert["every"], 1, 50) and insert["order"] in ("list", "shuffle", "once"), f"{entry['name']}: Einlage ungültig.")
+            need(whole(insert["every"], 1, 50) and insert["order"] in ("list", "shuffle", "once"), tr("{0}: Einlage ungültig.", entry['name']))
             items_ok(insert["items"], f"{entry['name']}, Einlage")
-    need(len({entry["id"] for entry in lists}) == len(lists), "Eine Wiedergabeliste ist doppelt.")
+    need(len({entry["id"] for entry in lists}) == len(lists), tr("Eine Wiedergabeliste ist doppelt."))
     return problems
 
 
 def times_problems(config):
     times, problems = config["times"], []
-    need(isinstance(times, list) and len(times) <= 10, "Zeiten: Aufbau ungültig.")
+    need(isinstance(times, list) and len(times) <= 10, tr("Zeiten: Aufbau ungültig."))
     for entry in times:
-        fields(entry, {"id", "name", "days", "from", "to"}, "Zeit")
-        need(matches(ID, entry["id"]) and name_ok(entry["name"]), "Zeit: Name ungültig.")
-        need(all(matches(r"([01][0-9]|2[0-3]):[0-5][0-9]", entry[k]) for k in ("from", "to")), "Zeit: Uhrzeit ungültig.")
+        fields(entry, {"id", "name", "days", "from", "to"}, tr("Zeit"))
+        need(matches(ID, entry["id"]) and name_ok(entry["name"]), tr("Zeit: Name ungültig."))
+        need(all(matches(r"([01][0-9]|2[0-3]):[0-5][0-9]", entry[k]) for k in ("from", "to")), tr("Zeit: Uhrzeit ungültig."))
         days = entry["days"]
-        need(isinstance(days, list) and all(whole(d, 1, 7) for d in days) and days == sorted(set(days)), "Zeit: Tage ungültig.")
+        need(isinstance(days, list) and all(whole(d, 1, 7) for d in days) and days == sorted(set(days)), tr("Zeit: Tage ungültig."))
         if not days:
-            problems.append(f"{entry['name']}: Bitte mindestens einen Tag wählen.")
-    need(len({entry["id"] for entry in times}) == len(times), "Eine Zeit ist doppelt.")
+            problems.append(tr("{0}: Bitte mindestens einen Tag wählen.", entry['name']))
+    need(len({entry["id"] for entry in times}) == len(times), tr("Eine Zeit ist doppelt."))
     return problems
 
 
 def structure(config, sounds):
     problems = []
-    fields(config, set(DEFAULT), "Einrichtung")
-    need(type(config["schema"]) is int and config["schema"] == SCHEMA, "Diese Einrichtung stammt aus einer anderen Version von Kerberos.")
-    need(len(json.dumps(config)) <= MAX_BYTES, "Die Einrichtung ist zu groß.")
+    fields(config, set(DEFAULT), tr("Einrichtung"))
+    need(type(config["schema"]) is int and config["schema"] == SCHEMA, tr("Diese Einrichtung stammt aus einer anderen Version von Kerberos."))
+    need(len(json.dumps(config)) <= MAX_BYTES, tr("Die Einrichtung ist zu groß."))
     problems += lines_problems(config)
     phones, flows = config["phones"], config["flows"]
-    need(isinstance(phones, list) and len(phones) <= 20 and isinstance(flows, list) and 0 < len(flows) <= 30, "Zu viele oder keine Abläufe.")
+    need(isinstance(phones, list) and len(phones) <= 20 and isinstance(flows, list) and 0 < len(flows) <= 30, tr("Zu viele oder keine Abläufe."))
     for phone in phones:
-        fields(phone, {"id", "name", "number"}, "Haustelefon")
-        need(matches(ID, phone["id"]) and name_ok(phone["name"]), "Haustelefon: Name ungültig.")
+        fields(phone, {"id", "name", "number"}, tr("Haustelefon"))
+        need(matches(ID, phone["id"]) and name_ok(phone["name"]), tr("Haustelefon: Name ungültig."))
         # **7xx waehlt auf der Fritzbox das Telefonbuch, also nach draussen und auf eigene Kosten
         if not matches(r"\*\*[1-689][0-9]{0,2}", phone["number"]):
-            problems.append(f"{phone['name']}: Nur interne Nummern wie **610 sind erlaubt, keine Kurzwahlen (**7…).")
+            problems.append(tr("{0}: Nur interne Nummern wie **610 sind erlaubt, keine Kurzwahlen (**7…).", phone['name']))
     problems += lists_problems(config)
     problems += times_problems(config)
     lists = {entry["id"] for entry in config["lists"]}
     used = {s for entry in config["lists"] for s in list_sounds(entry)}
     known = {phone["id"] for phone in phones}
-    need(len(known) == len(phones), "Ein Haustelefon ist doppelt.")
+    need(len(known) == len(phones), tr("Ein Haustelefon ist doppelt."))
     ids = set()
     for flow in flows:
-        fields(flow, {"id", "name", "limit", "end", "steps"}, "Ablauf")
-        need(matches(ID, flow["id"]) and flow["id"] not in ids and name_ok(flow["name"]), "Ablauf: Name ungültig oder doppelt.")
-        need(whole(flow["limit"], 0, 3600), "Ablauf: Höchstdauer ungültig.")
+        fields(flow, {"id", "name", "limit", "end", "steps"}, tr("Ablauf"))
+        need(matches(ID, flow["id"]) and flow["id"] not in ids and name_ok(flow["name"]), tr("Ablauf: Name ungültig oder doppelt."))
+        need(whole(flow["limit"], 0, 3600), tr("Ablauf: Höchstdauer ungültig."))
         ids.add(flow["id"])
         seen, fresh = {"count": 0, "lists": lists, "record": False, "flows": {f.get("id") for f in flows if isinstance(f, dict) and isinstance(f.get("id"), str)},
                        "time": {t["id"] for t in config["times"]}, "line": {str(line["id"]) for line in config["lines"]}, "list": set(ROUTES)}, {"warned": False, "record": False, "said": False, "menu": False, "ending": False}
         walk(flow, flow["steps"], known, problems, used, seen, dict(fresh), 0, False)
-        need(isinstance(flow["end"], list), "Ablauf: Aufbau ungültig.")
+        need(isinstance(flow["end"], list), tr("Ablauf: Aufbau ungültig."))
         if flow["end"]:
             # Wann die Hoechstdauer zuschlaegt, ist offen: Es kann schon aufgezeichnet werden
             walk(flow, flow["end"], known, problems, used, seen, {**fresh, "record": seen["record"], "ending": True}, 0, False)
         if flow["limit"] and flow["limit"] < 30:
-            problems.append(f"{flow['name']}: Die Höchstdauer muss mindestens 30 Sekunden sein.")
+            problems.append(tr("{0}: Die Höchstdauer muss mindestens 30 Sekunden sein.", flow['name']))
     problems += circles(flows)
     times, lines, routes = {t["id"] for t in config["times"]}, {str(line["id"]) for line in config["lines"]}, config["routes"]
-    need(isinstance(routes, dict) and "default" in routes and routes.keys() <= lines | {"default"}, "Zuordnung: Anschluss fehlt.")
+    need(isinstance(routes, dict) and "default" in routes and routes.keys() <= lines | {"default"}, tr("Zuordnung: Anschluss fehlt."))
     for rule in routes.values():
-        fields(rule, set(ROUTES), "Zuordnung")
+        fields(rule, set(ROUTES), tr("Zuordnung"))
         for choice in rule.values():
-            need(isinstance(choice, dict) and "" in choice and choice.keys() <= times | {""}, "Zuordnung: Zeit fehlt.")
-            need(all(isinstance(v, str) and v in ids for v in choice.values()), "Zuordnung: Ablauf fehlt.")
+            need(isinstance(choice, dict) and "" in choice and choice.keys() <= times | {""}, tr("Zuordnung: Zeit fehlt."))
+            need(all(isinstance(v, str) and v in ids for v in choice.values()), tr("Zuordnung: Ablauf fehlt."))
     if sounds is not None:
-        problems += [f"Die Ansage „{name}“ fehlt." for name in sorted(used - set(sounds))]
+        problems += [tr("Die Ansage „{0}“ fehlt.", name) for name in sorted(used - set(sounds))]
     return list(dict.fromkeys(problems))
 
 
@@ -260,83 +262,83 @@ def circles(flows):
             reached.add(target)
             waiting |= jumps[target] - reached
         if flow["id"] in reached:
-            found.append(f"{flow['name']}: Dieser Ablauf springt über andere wieder zu sich selbst.")
+            found.append(tr("{0}: Dieser Ablauf springt über andere wieder zu sich selbst.", flow['name']))
     return found
 
 
 def endless(title, flow, state, last, problems):
     if not last:
-        problems.append(f"{title}: Nach etwas Endlosem kommt nichts mehr, es muss am Ende stehen und darf nicht wiederholt werden.")
+        problems.append(tr("{0}: Nach etwas Endlosem kommt nichts mehr, es muss am Ende stehen und darf nicht wiederholt werden.", title))
     if state["ending"]:
-        problems.append(f"{title}: Nach der Höchstdauer darf nichts Endloses laufen.")
+        problems.append(tr("{0}: Nach der Höchstdauer darf nichts Endloses laufen.", title))
     elif not flow["limit"]:
-        problems.append(f"{title}: Ohne Ende geht nur mit einer Höchstdauer.")
+        problems.append(tr("{0}: Ohne Ende geht nur mit einer Höchstdauer.", title))
 
 
 def walk(flow, steps, phones, problems, used, seen, state, depth, looped):
     """Liefert True, wenn es nach dieser Liste nicht weitergeht."""
     title, ended = flow["name"], False
-    need(isinstance(steps, list) and depth <= MAX_DEPTH, f"{title}: Aufbau ungültig.")
+    need(isinstance(steps, list) and depth <= MAX_DEPTH, tr("{0}: Aufbau ungültig.", title))
     if not steps:
-        problems.append(f"{title}: Ein Abschnitt ist leer.")
+        problems.append(tr("{0}: Ein Abschnitt ist leer.", title))
     for index, step in enumerate(steps):
         seen["count"] += 1
-        need(seen["count"] <= MAX_STEPS, f"{title}: zu viele Bausteine.")
+        need(seen["count"] <= MAX_STEPS, tr("{0}: zu viele Bausteine.", title))
         kind = step.get("type") if isinstance(step, dict) else None
-        need(isinstance(kind, str) and kind in STEPS, f"{title}: unbekannter Baustein.")
+        need(isinstance(kind, str) and kind in STEPS, tr("{0}: unbekannter Baustein.", title))
         fields(step, STEPS[kind] | {"type"}, title)
         last = index == len(steps) - 1
         if ended and steps[index - 1]["type"] in ("hangup", "flow", "switch"):
-            problems.append(f"{title}: Ein Baustein steht hinter einem, nach dem nichts mehr kommt.")
-        sound = lambda v: need(matches(SOUND, v), f"{title}: Ansage ungültig oder nicht ausgewählt.") or used.add(v)
+            problems.append(tr("{0}: Ein Baustein steht hinter einem, nach dem nichts mehr kommt.", title))
+        sound = lambda v: need(matches(SOUND, v), tr("{0}: Ansage ungültig oder nicht ausgewählt.", title)) or used.add(v)
         if kind == "say":
-            need(isinstance(step["sounds"], list) and 0 < len(step["sounds"]) <= 20, f"{title}: Ansage fehlt.")
+            need(isinstance(step["sounds"], list) and 0 < len(step["sounds"]) <= 20, tr("{0}: Ansage fehlt.", title))
             for value in step["sounds"]:
                 sound(value)
             state["said"] = True
             state["warned"] |= any(NOTICES.fullmatch(v) for v in step["sounds"])
         elif kind == "pause":
-            need(type(step["seconds"]) in (int, float) and 0.1 <= step["seconds"] <= 60, f"{title}: Eine Pause dauert 0,1 bis 60 Sekunden.")
+            need(type(step["seconds"]) in (int, float) and 0.1 <= step["seconds"] <= 60, tr("{0}: Eine Pause dauert 0,1 bis 60 Sekunden.", title))
         elif kind == "ring":
-            need(isinstance(step["phones"], list) and all(isinstance(p, str) and p in phones for p in step["phones"]), f"{title}: Das Haustelefon, das hier klingeln soll, gibt es nicht.")
-            need(len(set(step["phones"])) == len(step["phones"]) <= 10 and type(step["seconds"]) is int, f"{title}: Klingeln ungültig.")
-            need(isinstance(step["list"], str) and step["list"] in {"", *seen["lists"]}, f"{title}: Die Wiedergabeliste gibt es nicht.")
-            need(isinstance(step["busy"], list), f"{title}: Aufbau ungültig.")
+            need(isinstance(step["phones"], list) and all(isinstance(p, str) and p in phones for p in step["phones"]), tr("{0}: Das Haustelefon, das hier klingeln soll, gibt es nicht.", title))
+            need(len(set(step["phones"])) == len(step["phones"]) <= 10 and type(step["seconds"]) is int, tr("{0}: Klingeln ungültig.", title))
+            need(isinstance(step["list"], str) and step["list"] in {"", *seen["lists"]}, tr("{0}: Die Wiedergabeliste gibt es nicht.", title))
+            need(isinstance(step["busy"], list), tr("{0}: Aufbau ungültig.", title))
             if not step["phones"]:
-                problems.append(f"{title}: Bitte mindestens ein Haustelefon auswählen.")
+                problems.append(tr("{0}: Bitte mindestens ein Haustelefon auswählen.", title))
             if step["busy"]:
                 walk(flow, step["busy"], phones, problems, used, seen, dict(state), depth + 1, False)
             if not 10 <= step["seconds"] <= 600:
-                problems.append(f"{title}: Klingeln dauert 10 bis 600 Sekunden.")
+                problems.append(tr("{0}: Klingeln dauert 10 bis 600 Sekunden.", title))
         elif kind == "record":
             if not state["warned"]:
-                problems.append(f"{title}: Vor der Aufzeichnung muss der Hinweis darauf laufen.")
+                problems.append(tr("{0}: Vor der Aufzeichnung muss der Hinweis darauf laufen.", title))
             if state["record"] or looped:
-                problems.append(f"{title}: Ein Anruf kann nur einmal aufgezeichnet werden.")
+                problems.append(tr("{0}: Ein Anruf kann nur einmal aufgezeichnet werden.", title))
             state["record"] = seen["record"] = True
         elif kind == "voicemail":
-            need(whole(step["seconds"], 10, 600), f"{title}: Eine Nachricht dauert höchstens 10 bis 600 Sekunden.")
+            need(whole(step["seconds"], 10, 600), tr("{0}: Eine Nachricht dauert höchstens 10 bis 600 Sekunden.", title))
             used.add("beep")
             if not state["said"]:
-                problems.append(f"{title}: Vor der Voicemail muss eine Ansage laufen.")
+                problems.append(tr("{0}: Vor der Voicemail muss eine Ansage laufen.", title))
             if looped:
-                problems.append(f"{title}: Eine Voicemail darf nicht wiederholt werden.")
+                problems.append(tr("{0}: Eine Voicemail darf nicht wiederholt werden.", title))
             state["record"] = seen["record"] = True
         elif kind == "switch":
-            need(step["by"] in ("time", "list", "line", "random") and isinstance(step["ways"], list) and 0 < len(step["ways"]) <= 12, f"{title}: Weiche ungültig.")
+            need(step["by"] in ("time", "list", "line", "random") and isinstance(step["ways"], list) and 0 < len(step["ways"]) <= 12, tr("{0}: Weiche ungültig.", title))
             states, chosen, total = [], [], 0
             for way in step["ways"]:
                 fields(way, {"when", "steps"}, f"{title}, Weiche")
                 if step["by"] == "random":
-                    need(whole(way["when"], 1, 100), f"{title}: Ein Anteil liegt zwischen 1 und 100 Prozent.")
+                    need(whole(way["when"], 1, 100), tr("{0}: Ein Anteil liegt zwischen 1 und 100 Prozent.", title))
                     total += way["when"]
                 else:
-                    need(isinstance(way["when"], str) and way["when"] in seen[step["by"]] and way["when"] not in chosen, f"{title}: Bei einer Weiche fehlt die Auswahl, oder sie ist doppelt.")
+                    need(isinstance(way["when"], str) and way["when"] in seen[step["by"]] and way["when"] not in chosen, tr("{0}: Bei einer Weiche fehlt die Auswahl, oder sie ist doppelt.", title))
                     chosen.append(way["when"])
             if total > 100:
-                problems.append(f"{title}: Die Anteile der Weiche ergeben zusammen mehr als 100 Prozent.")
+                problems.append(tr("{0}: Die Anteile der Weiche ergeben zusammen mehr als 100 Prozent.", title))
             for steps_ in (*(way["steps"] for way in step["ways"]), step["else"]):
-                need(isinstance(steps_, list), f"{title}: Aufbau ungültig.")
+                need(isinstance(steps_, list), tr("{0}: Aufbau ungültig.", title))
                 branch = dict(state)
                 # Ein leerer Weg geht einfach beim naechsten Baustein weiter
                 if not steps_ or not walk(flow, steps_, phones, problems, used, seen, branch, depth + 1, looped):
@@ -345,38 +347,38 @@ def walk(flow, steps, phones, problems, used, seen, state, depth, looped):
             for branch_key, join in (("warned", all), ("said", all), ("record", any)):
                 state[branch_key] = join(s[branch_key] for s in states)
         elif kind == "flow":
-            need(isinstance(step["flow"], str) and step["flow"] in seen["flows"], f"{title}: Der Ablauf, zu dem es gehen soll, fehlt.")
+            need(isinstance(step["flow"], str) and step["flow"] in seen["flows"], tr("{0}: Der Ablauf, zu dem es gehen soll, fehlt.", title))
             ended = True
         elif kind == "hangup":
             ended = True
         elif kind == "back":
             if not state["menu"] or looped or not last:
-                problems.append(f"{title}: Zurück zum Menü geht nur am Ende einer Taste.")
+                problems.append(tr("{0}: Zurück zum Menü geht nur am Ende einer Taste.", title))
             if not flow["limit"] or state["ending"]:
-                problems.append(f"{title}: Zurück zum Menü braucht eine Höchstdauer, sonst endet der Anruf nie.")
+                problems.append(tr("{0}: Zurück zum Menü braucht eine Höchstdauer, sonst endet der Anruf nie.", title))
             ended = True
         elif kind == "play":
-            need(isinstance(step["list"], str) and step["list"] in seen["lists"], f"{title}: Bitte eine Wiedergabeliste auswählen.")
-            need(step["amount"] in ("pieces", "minutes", "endless") and whole(step["count"], 1, 100), f"{title}: Abspielen ungültig.")
+            need(isinstance(step["list"], str) and step["list"] in seen["lists"], tr("{0}: Bitte eine Wiedergabeliste auswählen.", title))
+            need(step["amount"] in ("pieces", "minutes", "endless") and whole(step["count"], 1, 100), tr("{0}: Abspielen ungültig.", title))
             if step["amount"] == "endless":
                 endless(title, flow, state, last and not looped, problems)
                 ended = True
         elif kind == "repeat":
-            need(whole(step["times"], 0, 50), f"{title}: Wiederholung ungültig.")
+            need(whole(step["times"], 0, 50), tr("{0}: Wiederholung ungültig.", title))
             if walk(flow, step["steps"], phones, problems, used, seen, state, depth + 1, True):
-                problems.append(f"{title}: Was wiederholt wird, darf den Anruf nicht beenden oder woanders hinführen.")
+                problems.append(tr("{0}: Was wiederholt wird, darf den Anruf nicht beenden oder woanders hinführen.", title))
             if step["times"] == 0:
                 endless(title, flow, state, last, problems)
                 # Sonst raste die Schleife im Kreis, sobald eine Datei fehlt
                 if not any(s["type"] == "play" or s["type"] == "pause" and s["seconds"] >= 1 for s in step["steps"]):
-                    problems.append(f"{title}: Eine endlose Wiederholung braucht eine Wiedergabeliste oder eine Pause ab einer Sekunde.")
+                    problems.append(tr("{0}: Eine endlose Wiederholung braucht eine Wiedergabeliste oder eine Pause ab einer Sekunde.", title))
         elif kind == "menu":
             sound(step["sound"])
-            need(whole(step["seconds"], 1, 30) and whole(step["tries"], 1, 10), f"{title}: Menü ungültig.")
-            need(isinstance(step["keys"], dict) and step["keys"] and all(matches(r"[0-9*#]", k) for k in step["keys"]), f"{title}: Tasten ungültig.")
-            need(isinstance(step["fallback"], str) and step["fallback"] in {"", *step["keys"]} and isinstance(step["none"], list) and isinstance(step["wrong"], list), f"{title}: Im Menü fehlt, was ohne Taste passiert.")
+            need(whole(step["seconds"], 1, 30) and whole(step["tries"], 1, 10), tr("{0}: Menü ungültig.", title))
+            need(isinstance(step["keys"], dict) and step["keys"] and all(matches(r"[0-9*#]", k) for k in step["keys"]), tr("{0}: Tasten ungültig.", title))
+            need(isinstance(step["fallback"], str) and step["fallback"] in {"", *step["keys"]} and isinstance(step["none"], list) and isinstance(step["wrong"], list), tr("{0}: Im Menü fehlt, was ohne Taste passiert.", title))
             if not last or looped:
-                problems.append(f"{title}: Ein Menü muss am Ende stehen und darf nicht wiederholt werden.")
+                problems.append(tr("{0}: Ein Menü muss am Ende stehen und darf nicht wiederholt werden.", title))
             ended = True
             for branch in (*step["keys"].values(), *(b for b in (step["none"], step["wrong"]) if b)):
                 walk(flow, branch, phones, problems, used, seen, {**state, "menu": True}, depth + 1, False)
@@ -445,26 +447,26 @@ def problems(config, known=None):
     """Alles, was gegen eine Veroeffentlichung spricht. known: Kennzeichen vorhandener Kennwoerter."""
     sounds = available()
     return check(config, sounds) or [
-        *(f"{flow['name']}: Vor der Voicemail muss eine Ansage mit Hinweis auf die Aufzeichnung laufen, nach dem letzten Klingeln."
+        *(tr("{0}: Vor der Voicemail muss eine Ansage mit Hinweis auf die Aufzeichnung laufen, nach dem letzten Klingeln.", flow['name'])
           for flow in config["flows"] if unannounced(flow)),
-        *(f"{line_title(line)}: Das Kennwort fehlt." for line in config["lines"] if known is not None and line["password"] not in known)]
+        *(tr("{0}: Das Kennwort fehlt.", line_title(line)) for line in config["lines"] if known is not None and line["password"] not in known)]
 
 
 # ---- Beschreiben, fuer Anzeige und Vergleich ----
 
 def duration(seconds):
     if seconds >= 60 and seconds % 60 == 0:
-        return "1 Minute" if seconds == 60 else f"{seconds // 60} Minuten"
-    return "1 Sekunde" if seconds == 1 else f"{seconds} Sekunden".replace(".", ",")
+        return tr("1 Minute") if seconds == 60 else tr("{0} Minuten", seconds // 60)
+    return tr("1 Sekunde") if seconds == 1 else tr("{0} Sekunden", str(seconds).replace(".", tr(",")))
 
 
 def days_text(days):
-    known = {(1, 2, 3, 4, 5, 6, 7): "täglich", (1, 2, 3, 4, 5): "montags bis freitags", (6, 7): "samstags und sonntags"}
-    return known.get(tuple(days)) or ", ".join(("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")[d - 1] for d in days)
+    known = {(1, 2, 3, 4, 5, 6, 7): tr("täglich"), (1, 2, 3, 4, 5): tr("montags bis freitags"), (6, 7): tr("samstags und sonntags")}
+    return known.get(tuple(days)) or ", ".join((tr("Mo"), tr("Di"), tr("Mi"), tr("Do"), tr("Fr"), tr("Sa"), tr("So"))[d - 1] for d in days)
 
 
 def describe(config, label=lambda name: name):
-    """[{title, lines: [[Tiefe, Text]]}], nur fuer geprueften Aufbau."""
+    """[{title, lines: [[Tiefe, Text]]}], nur fuer geprueften Aufbau. key benennt die festen Abschnitte, flow einen Ablauf."""
     phones = {p["id"]: p["name"] for p in config["phones"]}
     lists = {entry["id"]: entry["name"] for entry in config["lists"]}
 
@@ -472,49 +474,52 @@ def describe(config, label=lambda name: name):
         for step in steps:
             kind = step["type"]
             if kind == "say":
-                yield depth, "Ansage: " + ", ".join(label(s) for s in step["sounds"])
+                yield depth, tr("Ansage: ") + ", ".join(label(s) for s in step["sounds"])
             elif kind == "pause":
-                yield depth, f"Pause, {duration(step['seconds'])}"
+                yield depth, tr("Pause, {0}", duration(step['seconds']))
             elif kind == "ring":
-                yield depth, f"{' und '.join(phones[p] for p in step['phones'])} {'klingeln' if len(step['phones']) > 1 else 'klingelt'}, bis zu {duration(step['seconds'])}, der Anrufer hört " + (f"„{lists[step['list']]}“" if step["list"] else "das Freizeichen")
+                heard = tr("„{0}“", lists[step["list"]]) if step["list"] else tr("das Freizeichen")
+                who, long = tr(" und ").join(phones[p] for p in step["phones"]), duration(step["seconds"])
+                yield depth, tr("{0} klingeln, bis zu {1}, der Anrufer hört {2}", who, long, heard) if len(step["phones"]) > 1 else \
+                    tr("{0} klingelt, bis zu {1}, der Anrufer hört {2}", who, long, heard)
                 if step["busy"]:
-                    yield depth + 1, "Wenn besetzt ist:"
+                    yield depth + 1, tr("Wenn besetzt ist:")
                     yield from lines(step["busy"], depth + 2)
             elif kind == "record":
-                yield depth, "Aufzeichnung beginnt"
+                yield depth, tr("Aufzeichnung beginnt")
             elif kind == "voicemail":
-                yield depth, f"Signalton, dann Nachricht aufnehmen, bis zu {duration(step['seconds'])} oder 8 Sekunden Stille"
+                yield depth, tr("Signalton, dann Nachricht aufnehmen, bis zu {0} oder 8 Sekunden Stille", duration(step['seconds']))
             elif kind == "back":
-                yield depth, "Zurück zum Menü"
+                yield depth, tr("Zurück zum Menü")
             elif kind == "play":
-                yield depth, f"Wiedergabeliste „{lists[step['list']]}“, " + {"pieces": "ein Titel" if step["count"] == 1 else f"{step['count']} Titel",
-                                                                            "minutes": duration(step["count"] * 60), "endless": "bis zur Höchstdauer"}[step["amount"]]
+                yield depth, tr("Wiedergabeliste „{0}“, ", lists[step['list']]) + {"pieces": tr("ein Titel") if step["count"] == 1 else tr("{0} Titel", step["count"]),
+                                                                            "minutes": duration(step["count"] * 60), "endless": tr("bis zur Höchstdauer")}[step["amount"]]
             elif kind == "repeat":
-                yield depth, f"{step['times']}-mal wiederholen:" if step["times"] else "Bis zur Höchstdauer wiederholen:"
+                yield depth, tr("{0}-mal wiederholen:", step['times']) if step["times"] else tr("Bis zur Höchstdauer wiederholen:")
                 yield from lines(step["steps"], depth + 1)
             elif kind == "menu":
-                yield depth, f"Ansage: {label(step['sound'])}, dann {duration(step['seconds'])} Zeit für eine Taste"
+                yield depth, tr("Ansage: {0}, dann {1} Zeit für eine Taste", label(step['sound']), duration(step['seconds']))
                 for key, branch in sorted(step["keys"].items()):
-                    yield depth + 1, f"Taste {key}:"
+                    yield depth + 1, tr("Taste {0}:", key)
                     yield from lines(branch, depth + 2)
                 if step["fallback"]:
-                    yield depth + 1, f"Keine Taste nach {step['tries']} Versuchen: weiter wie Taste {step['fallback']}"
+                    yield depth + 1, tr("Keine Taste nach {0} Versuchen: weiter wie Taste {1}", step['tries'], step['fallback'])
                 else:
-                    yield depth + 1, f"Keine Taste nach {step['tries']} Versuchen:" if step["none"] else f"Keine Taste nach {step['tries']} Versuchen: auflegen"
+                    yield depth + 1, tr("Keine Taste nach {0} Versuchen:", step['tries']) if step["none"] else tr("Keine Taste nach {0} Versuchen: auflegen", step['tries'])
                     yield from lines(step["none"], depth + 2)
-                yield depth + 1, "Falsche Taste, danach das Menü noch einmal:" if step["wrong"] else "Falsche Taste: das Menü noch einmal"
+                yield depth + 1, tr("Falsche Taste, danach das Menü noch einmal:") if step["wrong"] else tr("Falsche Taste: das Menü noch einmal")
                 yield from lines(step["wrong"], depth + 2)
             elif kind == "switch":
-                yield depth, {"time": "Weiche nach Uhrzeit:", "list": "Weiche nach Liste:", "line": "Weiche nach angerufener Nummer:", "random": "Weiche nach Zufall:"}[step["by"]]
+                yield depth, {"time": tr("Weiche nach Uhrzeit:"), "list": tr("Weiche nach Liste:"), "line": tr("Weiche nach angerufener Nummer:"), "random": tr("Weiche nach Zufall:")}[step["by"]]
                 for way in step["ways"]:
-                    yield depth + 1, {"time": times, "list": ROUTES, "line": names}[step["by"]][way["when"]] + ":" if step["by"] != "random" else f"{way['when']} Prozent:"
-                    yield from lines(way["steps"], depth + 2) if way["steps"] else [(depth + 2, "weiter mit dem nächsten Baustein")]
-                yield depth + 1, "Sonst:"
-                yield from lines(step["else"], depth + 2) if step["else"] else [(depth + 2, "weiter mit dem nächsten Baustein")]
+                    yield depth + 1, {"time": times, "list": {k: tr(v) for k, v in ROUTES.items()}, "line": names}[step["by"]][way["when"]] + ":" if step["by"] != "random" else tr("{0} Prozent:", way["when"])
+                    yield from lines(way["steps"], depth + 2) if way["steps"] else [(depth + 2, tr("weiter mit dem nächsten Baustein"))]
+                yield depth + 1, tr("Sonst:")
+                yield from lines(step["else"], depth + 2) if step["else"] else [(depth + 2, tr("weiter mit dem nächsten Baustein"))]
             elif kind == "flow":
-                yield depth, f"Weiter mit dem Ablauf „{flows[step['flow']]['name']}“"
+                yield depth, tr("Weiter mit dem Ablauf „{0}“", flows[step['flow']]['name'])
             elif kind == "hangup":
-                yield depth, "Auflegen"
+                yield depth, tr("Auflegen")
 
     def songs(items):
         """Die Teile eines Lieds zaehlen in der Anzeige als eines."""
@@ -524,25 +529,25 @@ def describe(config, label=lambda name: name):
     names = {str(line["id"]): line_title(line) for line in config["lines"]}
     rules, times = [], {t["id"]: t["name"] for t in config["times"]}
     for target, rule in sorted(config["routes"].items(), key=lambda e: (e[0] != "default", e[0])):
-        rules.append([0, names[target] if target != "default" else "Alle übrigen Nummern" if len(config["routes"]) > 1 else "Alle Nummern"])
+        rules.append([0, names[target] if target != "default" else tr("Alle übrigen Nummern") if len(config["routes"]) > 1 else tr("Alle Nummern")])
         for key, text in ROUTES.items():
-            rules.append([1, f"{text}: {flows[rule[key]['']]['name']}" + "".join(f", {name}: {flows[rule[key][t]]['name']}" for t, name in times.items() if t in rule[key])])
-    out = [{"title": "Zuordnung", "lines": rules},
-           {"title": "Zeiten", "lines": [[0, f"{t['name']}: {days_text(t['days'])} {t['from']} bis {t['to']} Uhr"] for t in config["times"]]},
-           {"title": "Anschlüsse", "lines": [[0, f"Fritzbox: {config['fritzbox'] or 'noch nicht eingetragen'}"]] + [
-               [0, f"{line_title(line)}: Benutzer {line['user']}, " + (f"Kennwort gespeichert ({line['password'][:4]})" if line["password"] else "Kennwort fehlt")]
+            rules.append([1, f"{tr(text)}: {flows[rule[key]['']]['name']}" + "".join(f", {name}: {flows[rule[key][t]]['name']}" for t, name in times.items() if t in rule[key])])
+    out = [{"key": "routes", "title": tr("Zuordnung"), "lines": rules},
+           {"key": "times", "title": tr("Zeiten"), "lines": [[0, tr("{0}: {1} {2} bis {3} Uhr", t['name'], days_text(t['days']), t['from'], t['to'])] for t in config["times"]]},
+           {"key": "lines", "title": tr("Anschlüsse"), "lines": [[0, "Fritzbox: " + (config["fritzbox"] or tr("noch nicht eingetragen"))]] + [
+               [0, line_title(line) + tr(": Benutzer {0}, ", line["user"]) + (tr("Kennwort gespeichert ({0})", line['password'][:4]) if line["password"] else tr("Kennwort fehlt"))]
                for line in config["lines"]]},
-           {"title": "Haustelefone", "lines": [[0, f"{p['name']}: {p['number']}"] for p in config["phones"]]},
-           {"title": "Wiedergabelisten", "lines": [line for entry in config["lists"] for line in (
-               [0, f"{entry['name']}, {ORDERS[entry['order']]}" + (", der erste Titel immer zuerst" if entry["first"] and entry["order"] == "shuffle" else "")],
+           {"key": "phones", "title": tr("Haustelefone"), "lines": [[0, f"{p['name']}: {p['number']}"] for p in config["phones"]]},
+           {"key": "lists", "title": tr("Wiedergabelisten"), "lines": [line for entry in config["lists"] for line in (
+               [0, f"{entry['name']}, {tr(ORDERS[entry['order']])}" + (tr(", der erste Titel immer zuerst") if entry["first"] and entry["order"] == "shuffle" else "")],
                [1, ", ".join(songs(entry["items"]))],
-               *([1, f"Nach jedem {'' if i['every'] == 1 else str(i['every']) + '. '}Titel, {ORDERS[i['order']]}: " + ", ".join(songs(i["items"]))] for i in entry["inserts"]))]}]
+               *([1, (tr("Nach jedem Titel, {0}: ", tr(ORDERS[i["order"]])) if i["every"] == 1 else tr("Nach jedem {0}. Titel, {1}: ", i["every"], tr(ORDERS[i["order"]]))) + ", ".join(songs(i["items"]))] for i in entry["inserts"]))]}]
     for flow in config["flows"]:
         body = [list(line) for line in lines(flow["steps"], 0)]
         if flow["steps"][-1]["type"] not in ("hangup", "flow"):
-            body.append([0, "Auflegen"])
+            body.append([0, tr("Auflegen")])
         if flow["limit"]:
-            body.append([0, f"Nach {duration(flow['limit'])}, außer im Gespräch:" if flow["end"] else f"Höchstdauer {duration(flow['limit'])}, dann auflegen"])
+            body.append([0, tr("Nach {0}, außer im Gespräch:", duration(flow['limit'])) if flow["end"] else tr("Höchstdauer {0}, dann auflegen", duration(flow['limit']))])
             body += [list(line) for line in lines(flow["end"], 1)]
         out.append({"title": flow["name"], "lines": body, "flow": flow["id"]})
     return out

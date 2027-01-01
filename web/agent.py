@@ -23,6 +23,7 @@ import ansagen
 import benutzer
 import lists
 import post
+import sprache
 
 SOCKET = os.environ.get("AGENT_SOCKET", "/run/web-agent/agent.sock")
 RECORDINGS = os.environ.get("RECORDINGS_DIR", "/opt/asterisk/recordings")
@@ -264,6 +265,7 @@ class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         try:
             request = json.loads(self.rfile.readline(MAX_REQUEST))
+            sprache.use(request.get("language"))
             action = next(f for key, f in (("ask", ask), ("save", save), ("delete", delete), ("audit", audit), ("config", config), ("sound", sound), ("mail", mail), ("users", users)) if key in request)
             answer = {"result": action(request)}
         except Exception as err:  # jede Stoerung wird gemeldet, der Helfer laeuft weiter

@@ -292,7 +292,7 @@ COPY docker-entrypoint.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
 # Helper for the web UI container (started by the entrypoint)
-COPY web/agent.py web/anlage.py web/ansagen.py web/benutzer.py web/lists.py web/post.py /usr/local/share/web-agent/
+COPY web/agent.py web/anlage.py web/ansagen.py web/benutzer.py web/lists.py web/post.py web/sprache.py web/en.json /usr/local/share/web-agent/
 # Fail here instead of at runtime if the helper does not run with the Python of this image.
 # Debian's version is older than the one of the web container.
 RUN cd /usr/local/share/web-agent && python3 -B -c "import agent"

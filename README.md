@@ -2,7 +2,7 @@
 
 A small phone system behind a FRITZ!Box. It sorts callers into whitelist, blacklist and everyone else, and decides per phone number and time of day what happens to them: ring the phone at once, a waiting queue with music, a menu, a hotline without end, or the voicemail.
 
-The phone system is Asterisk 20. In the web UI you build the call flows, record announcements and maintain the lists, and see the call log, call details with a timeline, a live view and recordings. The interface is in German.
+The phone system is Asterisk 20. In the web UI you build the call flows, record announcements and maintain the lists, and see the call log, call details with a timeline, a live view and recordings. The interface speaks English and German. It follows the language of the browser, and a link at the bottom switches it.
 
 - [How it fits together](#how-it-fits-together)
 - [New installation](#new-installation)
@@ -78,7 +78,7 @@ Kerberos always needs HTTPS. You can change the way later, all settings stay.
 #### b) Home network
 
 1. In the FRITZ!Box under **Home Network → Network**, let the host always have the same IPv4 address.
-2. In `.env` (step 5), delete `CLOUDFLARED_TUNNEL_TOKEN` and enter this address:
+2. In `.env` (step 5), leave `CLOUDFLARED_TUNNEL_TOKEN=` empty and enter this address:
 
    ```bash
    COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml
@@ -96,7 +96,7 @@ Do not forward the port in the FRITZ!Box. For access from outside, use its WireG
 
 #### c) Your own reverse proxy
 
-1. In `.env` (step 5), delete `CLOUDFLARED_TUNNEL_TOKEN` and enter:
+1. In `.env` (step 5), leave `CLOUDFLARED_TUNNEL_TOKEN=` empty and enter:
 
    ```bash
    COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml
@@ -137,7 +137,7 @@ chmod 600 .env
 | Variable | Value |
 | --- | --- |
 | `TZ` | Time zone |
-| `CLOUDFLARED_TUNNEL_TOKEN` | Way a): token of the tunnel |
+| `CLOUDFLARED_TUNNEL_TOKEN` | Way a): token of the tunnel. Otherwise empty |
 | `COMPOSE_FILE` | Ways b) and c): selects the way, see step 3 |
 | `KERBEROS_ADDRESS` | Way b): address or name of this host |
 | `KERBEROS_PORT` | Ways b) and c): another port, if the usual one is taken |
@@ -166,7 +166,7 @@ docker compose ps        # all services must become "healthy"
 Then create your login. The link for this is in the log, works once, and belongs to nobody else:
 
 ```bash
-docker compose logs web | grep adresse/first | tail -1
+docker compose logs web | grep address/first | tail -1
 ```
 
 Put the address of your Kerberos in front of it, open it in the browser, and choose user name, password and authenticator app.
@@ -174,9 +174,9 @@ Put the address of your Kerberos in front of it, open it in the browser, and cho
 ### 8. Connect and check
 
 1. Open Kerberos and log in with password and TOTP code.
-2. *Einrichtung → Anschlüsse → +*: enter the address of the FRITZ!Box, and user name and password of the IP telephone. Then *Veröffentlichen*, with a fresh TOTP code.
-3. **Administration**: "Connected" to the FRITZ!Box, and a response time after about half a minute. The interface is in German: *Verwaltung*, *Verbunden*.
-4. Call from a mobile phone. The internal phone must ring, and the call appears under *Live* and *Anrufe*.
+2. *Setup → Lines → +*: enter the address of the FRITZ!Box, and user name and password of the IP telephone. Then *Publish*, with a fresh TOTP code.
+3. **Administration**: "Connected" to the FRITZ!Box, and a response time after about half a minute.
+4. Call from a mobile phone. The internal phone must ring, and the call appears under *Live* and *Calls*.
 5. Put the mobile number on the blacklist and call again. The call must end at once, and the internal phone must stay silent. Remove the number afterwards.
 
 ## Update
@@ -243,7 +243,7 @@ done
 docker compose up -d
 ```
 
-The lists alone can be downloaded in Kerberos under *Anruflisten → Sicherung*. Put them back with:
+The lists alone can be downloaded in Kerberos under *Call lists → Backup*. Put them back with:
 
 ```bash
 docker compose cp listen.conf asterisk:/etc/asterisk/listen.conf
@@ -253,11 +253,11 @@ docker compose cp listen.conf asterisk:/etc/asterisk/listen.conf
 
 ### Whitelist and blacklist
 
-In Kerberos, under *Anruflisten* or directly from the call log. Changes apply from the next call on.
+In Kerberos, under *Call lists* or directly from the call log. Changes apply from the next call on.
 
 ### Further users
 
-*Verwaltung → Benutzer → +* creates an invitation link. It works once, for 48 hours. The person sets the password and the authenticator app, nobody else sees them.
+*Administration → User → +* creates an invitation link. It works once, for 48 hours. The person sets the password and the authenticator app, nobody else sees them.
 
 | Role | |
 | --- | --- |
@@ -269,32 +269,32 @@ Inviting somebody again resets password and second factor. Role changes and remo
 
 ### E-mail on new voicemail
 
-*Einrichtung → E-Mail bei Voicemail*: recipients, and a mailbox that sends the message (SMTP server, port 465 or 587, user name, password). Many providers require an app password for this. Try it with *Testnachricht senden*.
+*Setup → E-mail for voicemail*: recipients, and a mailbox that sends the message (SMTP server, port 465 or 587, user name, password). Many providers require an app password for this. Try it with *Send test message*.
 
-The Asterisk container sends the e-mail, always encrypted. If that fails, it tries again for one day, the panel shows the reason. With *Nachricht als Tondatei anhängen* the recording leaves your network and stays in the mailbox.
+The Asterisk container sends the e-mail, always encrypted. If that fails, it tries again for one day, the panel shows the reason. With *Attach the message as a sound file* the recording leaves your network and stays in the mailbox.
 
 ### Lost password or authenticator
 
-Another administrator can invite you again under *Verwaltung → Benutzer*. If you are the only one, remove your login on the server. After that a new setup link is in the log, all settings stay:
+Another administrator can invite you again under *Administration → User*. If you are the only one, remove your login on the server. After that a new setup link is in the log, all settings stay:
 
 ```bash
 docker compose exec -u asterisk:10001 asterisk python3 /usr/local/share/web-agent/benutzer.py remove <name>
 docker compose restart web
-docker compose logs web | grep adresse/first | tail -1
+docker compose logs web | grep address/first | tail -1
 ```
 
 Installations with `WEB_PASSWORD_HASH` and `WEB_TOTP_SECRET` in `.env` keep that login. Delete `WEB_USER` and these two from `.env` and run `docker compose up -d` to switch to a login created in the browser.
 
 ### FRITZ!Box password or address
 
-In Kerberos under *Einrichtung → Anschlüsse*. Publishing waits up to 20 seconds for the lines to log in to the FRITZ!Box. If one does not, the previous version stays active.
+In Kerberos under *Setup → Lines*. Publishing waits up to 20 seconds for the lines to log in to the FRITZ!Box. If one does not, the previous version stays active.
 
 ### Several phone numbers
 
 Kerberos shows which number was called. This needs one IP telephone on the FRITZ!Box per number, up to five:
 
 1. FRITZ!Box: create another IP telephone as in [step 2](#2-fritzbox), for example `asterisk2`, with its own password and only the additional number for incoming calls. The first one keeps only its own number, otherwise both answer.
-2. Kerberos: *Einrichtung → Anschlüsse → +*, enter name, user name and password, then publish.
+2. Kerberos: *Setup → Lines → +*, enter name, user name and password, then publish.
 3. Call each number once.
 
 What callers hear can differ per number, see [Who gets what](#who-gets-what-and-when).
@@ -303,37 +303,37 @@ If you only want Asterisk to answer more numbers and do not need to tell them ap
 
 ### Who gets what, and when
 
-In Kerberos under *Einrichtung → Wer erlebt was*. For the whitelist, the blacklist and everyone else you choose a call flow: straight through, waiting queue, hotline or voicemail. *Regel für eine Nummer* sets this separately for one phone number, all others follow the common rule.
+In Kerberos under *Setup → Who gets what*. For the whitelist, the blacklist and everyone else you choose a call flow: straight through, waiting queue, hotline or voicemail. *Rule for one number* sets this separately for one phone number, all others follow the common rule.
 
-*Zeiten* defines times of day such as "Nacht, 22:00 to 07:00", each with its own choice of flows. A time that passes midnight belongs to the day on which it starts. If two times overlap, the upper one counts. The time zone is `TZ` in `.env`.
+*Times* defines times of day such as "Nacht, 22:00 to 07:00", each with its own choice of flows. A time that passes midnight belongs to the day on which it starts. If two times overlap, the upper one counts. The time zone is `TZ` in `.env`.
 
-The **voicemail** plays an announcement and a tone, then records until the caller hangs up, presses # or is silent for 8 seconds. Messages are in the call log and under *Aufnahmen*.
+The **voicemail** plays an announcement and a tone, then records until the caller hangs up, presses # or is silent for 8 seconds. Messages are in the call log and under *Recordings*.
 
 ### Call flows
 
-In Kerberos under *Einrichtung*. Every flow is a list of building blocks. *Neuer Ablauf* starts an empty one, the icons on a flow edit, copy or delete it. Blocks can be dragged or moved with the arrows, and a menu or a repetition contains blocks itself.
+In Kerberos under *Setup*. Every flow is a list of building blocks. *New call flow* starts an empty one, the icons on a flow edit, copy or delete it. Blocks can be dragged or moved with the arrows, and a menu or a repetition contains blocks itself.
 
 | Block | |
 | --- | --- |
-| Abspielen | announcements, or a playlist for a number of titles, for minutes or until the maximum length |
-| Haustelefon klingelt | rings one or more internal phones at once. The caller hears the ringing tone or a playlist. *Busy* can have its own path |
-| Menü | the caller presses a key, each key has its own blocks, as do *no key* and *wrong key*. *Zurück zum Menü* returns to it |
-| Weiche | different paths by time of day, list, called number or chance |
-| Anderer Ablauf, Auflegen | continues with another flow; ends the call |
+| Play | announcements, or a playlist for a number of titles, for minutes or until the maximum length |
+| Ring house phone | rings one or more internal phones at once. The caller hears the ringing tone or a playlist. *Busy* can have its own path |
+| Menu | the caller presses a key, each key has its own blocks, as do *no key* and *wrong key*. *Back to the menu* returns to it |
+| Switch | different paths by time of day, list, called number or chance |
+| Another call flow, Hang up | continues with another flow; ends the call |
 | Voicemail | tone, then records a message. Ends a running recording of the call |
 | Pause | silence |
-| Wiederholen | plays its blocks several times or until the maximum length |
-| Aufzeichnen | records the call from here on |
+| Repeat | plays its blocks several times or until the maximum length |
+| Record | records the call from here on |
 
 Kerberos checks the flow while you edit it, for example that callers are told before they are recorded. Before a voicemail this notice must come after the last ringing. The maximum length of a flow does not end a conversation once somebody has picked up, and has its own blocks for what comes then.
 
-1. *Als Entwurf speichern*. Nothing changes for callers yet.
+1. *Save as draft*. Nothing changes for callers yet.
 2. Choose the flow under [Wer erlebt was](#who-gets-what-and-when).
-3. *Veröffentlichen* shows the differences and asks for a fresh TOTP code. The change applies from the next call on. This is not possible while a call is running.
+3. *Publish* shows the differences and asks for a fresh TOTP code. The change applies from the next call on. This is not possible while a call is running.
 
-If Asterisk does not accept the new version, the previous one stays active. The last 50 versions are kept and can be brought back as a draft. *Sicherung* and *Einlesen* save and load the whole configuration as a file. The file contains no passwords and no recordings, on another host they have to be added again.
+If Asterisk does not accept the new version, the previous one stays active. The last 50 versions are kept and can be brought back as a draft. *Backup* and *Import* save and load the whole configuration as a file. The file contains no passwords and no recordings, on another host they have to be added again.
 
-The internal phones are listed under *Haustelefone*. The FRITZ!Box shows their numbers under **Telephony → Telephony Devices**. Numbers that would dial out are refused.
+The internal phones are listed under *House phones*. The FRITZ!Box shows their numbers under **Telephony → Telephony Devices**. Numbers that would dial out are refused.
 
 ### Other configuration files
 
@@ -343,7 +343,7 @@ Edit the file in `config/` and commit it, then `docker compose build && docker c
 
 ### Playlists
 
-*Einrichtung → Wiedergabelisten*. A list contains music, ads and announcements. If a phone is not picked up in time, music stops at once, but an ad or announcement that is playing finishes first. They play in order, or shuffled without repetition: either whole songs, each caller starting with a different one than the caller before, or all parts of all songs mixed. In between, up to four groups can be mixed in, for example an ad after every title, or "You are caller number three" after every second one. A title can consist of several files that always play together.
+*Setup → Playlists*. A list contains music, ads and announcements. If a phone is not picked up in time, music stops at once, but an ad or announcement that is playing finishes first. They play in order, or shuffled without repetition: either whole songs, each caller starting with a different one than the caller before, or all parts of all songs mixed. In between, up to four groups can be mixed in, for example an ad after every title, or "You are caller number three" after every second one. A title can consist of several files that always play together.
 
 A list can be used in several flows and blocks. Within a call it continues where it stopped.
 
@@ -351,16 +351,16 @@ A list can be used in several flows and blocks. Within a call it continues where
 
 Kerberos starts without announcements, only with the tone for the voicemail. Until you add some, all calls ring straight through and the blacklist is turned away.
 
-In Kerberos under *Ansagen*: listen to all of them, record new ones with the microphone (*Aufnehmen*) or upload a file (*Hochladen*), any format the browser can play, up to two minutes. Kerberos removes silence at the edges, adjusts the volume and converts the file.
+In Kerberos under *Announcements*: listen to all of them, record new ones with the microphone (*Record*) or upload a file (*Upload*), any format the browser can play, up to two minutes. Kerberos removes silence at the edges, adjusts the volume and converts the file.
 
 A new recording is not used anywhere yet:
 
-- Announcement: *Einrichtung*, edit the flow, choose it there, then publish.
-- Music, ads and queue positions: put them into a playlist under *Einrichtung → Wiedergabelisten* and choose the list in the flow, then publish.
+- Announcement: *Setup*, edit the flow, choose it there, then publish.
+- Music, ads and queue positions: put them into a playlist under *Setup → Playlists* and choose the list in the flow, then publish.
 
-If the announcement tells callers that they are being recorded, choose *Ansage mit Hinweis auf die Aufzeichnung*. Recording flows require one.
+If the announcement tells callers that they are being recorded, choose *Announcement that mentions the recording*. Recording flows require one.
 
-- Music: upload a file with the type *Musik*. Up to 200 seconds are used and cut into parts. Use only music you are allowed to play to callers.
+- Music: upload a file with the type *Music*. Up to 200 seconds are used and cut into parts. Use only music you are allowed to play to callers.
 
 
 Everything that is not in use can be deleted. Existing files are never overwritten, so older versions of the configuration still sound the same.
@@ -380,15 +380,15 @@ docker compose exec asterisk asterisk -rvvv                            # live co
 | --- | --- |
 | Compose does not start: `… must be set in .env` | The named variable is missing or empty |
 | Calls do not arrive | Registration (above), firewall rules for UDP 5060, number assigned to the IP telephone. The log shows `PFAD …` for every call that arrives |
-| Registration fails | User name, password and address in Kerberos under *Einrichtung → Anschlüsse* |
+| Registration fails | User name, password and address in Kerberos under *Setup → Lines* |
 | Call connects but there is no sound | Firewall rule for UDP 10000–20000 |
 | Caller hears silence instead of music | `asterisk -rx "moh show classes"` must list classes named `warte-<letters>-1` to at least `-12` |
 | Whitelist or blacklist has no effect | The log line `PFAD …` shows the number as Asterisk sees it. It must match the list entry |
-| "Asterisk hat die neue Einrichtung nicht übernommen" | `docker compose logs asterisk`. An old `extensions.conf` in the volume lacks the `#include` at the end, see [Which configuration wins?](#which-configuration-wins) |
+| "Asterisk did not accept the new setup" | `docker compose logs asterisk`. An old `extensions.conf` in the volume lacks the `#include` at the end, see [Which configuration wins?](#which-configuration-wins) |
 | Cloudflare error page 502 or 1033 | `docker compose ps`. 1033: `cloudflared` is not connected, check the token. 502: public hostname must point to `http://nginx:8080` |
 | Home network: the browser shows an empty page or a connection error | Use exactly the address from `KERBEROS_ADDRESS`, with `https://` in front |
-| "Kerberos ist noch nicht eingerichtet" | Open the link from `docker compose logs web \| grep adresse/first \| tail -1` |
-| "Der Zugang in der .env ist unvollständig" | `docker compose logs web` names the invalid variable |
+| "Kerberos is not set up yet" | Open the link from `docker compose logs web \| grep address/first \| tail -1` |
+| "The login in the .env is incomplete" | `docker compose logs web` names the invalid variable |
 | "Zu viele Versuche" | Wait, or lift the lock with `docker compose restart web` |
 | TOTP code is always wrong | The clocks of phone and host must agree: `timedatectl` |
 | Lost password or authenticator | See [above](#lost-password-or-authenticator) |

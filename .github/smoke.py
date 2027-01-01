@@ -70,6 +70,9 @@ check("administrator created by the helper", status == 200 and "Zugang eingerich
 ask("/login", form={"user": "anna", "password": PASSWORD})
 status, page = ask("/login", form={"code": code(secret)})
 check("login", status == 303 and "__Host-session" in cookies, page)
+ask("/language/en")
+status, page = ask("/")
+check("English on request", 'lang="en"' in page and "/static/en.js" in page, page)
 
 status, text = ask("/api/lists", data={"action": "save", "number": "0171 1234567", "name": "Test", "list": "blacklist"})
 check("list entry", status == 200 and "+491711234567" in text, text)
