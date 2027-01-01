@@ -78,7 +78,7 @@ Kerberos always needs HTTPS. You can change the way later, all settings stay.
 #### b) Home network
 
 1. In the FRITZ!Box under **Home Network → Network**, let the host always have the same IPv4 address.
-2. In `.env` (step 5), delete `CLOUDFLARED_TUNNEL_TOKEN` and enter this address:
+2. In `.env` (step 5), leave `CLOUDFLARED_TUNNEL_TOKEN=` empty and enter this address:
 
    ```bash
    COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml
@@ -96,7 +96,7 @@ Do not forward the port in the FRITZ!Box. For access from outside, use its WireG
 
 #### c) Your own reverse proxy
 
-1. In `.env` (step 5), delete `CLOUDFLARED_TUNNEL_TOKEN` and enter:
+1. In `.env` (step 5), leave `CLOUDFLARED_TUNNEL_TOKEN=` empty and enter:
 
    ```bash
    COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml
@@ -137,7 +137,7 @@ chmod 600 .env
 | Variable | Value |
 | --- | --- |
 | `TZ` | Time zone |
-| `CLOUDFLARED_TUNNEL_TOKEN` | Way a): token of the tunnel |
+| `CLOUDFLARED_TUNNEL_TOKEN` | Way a): token of the tunnel. Otherwise empty |
 | `COMPOSE_FILE` | Ways b) and c): selects the way, see step 3 |
 | `KERBEROS_ADDRESS` | Way b): address or name of this host |
 | `KERBEROS_PORT` | Ways b) and c): another port, if the usual one is taken |

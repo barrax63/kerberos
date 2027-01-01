@@ -30,7 +30,12 @@ jobs:
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo python:${{ matrix.python }} sh -c 'pip install -q --root-user-action=ignore pyflakes && pyflakes web/*.py'
 
   files:
-    runs-on: ubuntu-latest
+    # The older one brings an older Compose, like many servers
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
@@ -42,7 +47,7 @@ jobs:
         run: |
           docker compose --env-file .env.example config --quiet
           for way in lan proxy; do
-            printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.%s.yml\nKERBEROS_ADDRESS=192.168.178.10\n' $way > .env
+            printf 'CLOUDFLARED_TUNNEL_TOKEN=\nCOMPOSE_FILE=docker-compose.yml:docker-compose.%s.yml\nKERBEROS_ADDRESS=192.168.178.10\n' $way > .env
             docker compose config --quiet
             ! docker compose config --services | grep cloudflared
           done

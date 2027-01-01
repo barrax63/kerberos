@@ -203,8 +203,9 @@ services:
       - /tmp:noexec,nosuid,nodev,size=64m
     environment:
       - TZ=${TZ:-Europe/Berlin}
-      # Required, unless COMPOSE_FILE selects another way. Then this service does not start
-      - TUNNEL_TOKEN=${CLOUDFLARED_TUNNEL_TOKEN:-${COMPOSE_FILE:?CLOUDFLARED_TUNNEL_TOKEN must be set in .env}}
+      # Not ":?", so that it may be empty if COMPOSE_FILE selects another way. Then this service does
+      # not start. A nested default would be stricter, but older versions of Compose cannot read it.
+      - TUNNEL_TOKEN=${CLOUDFLARED_TUNNEL_TOKEN?CLOUDFLARED_TUNNEL_TOKEN must be set in .env}
     command: tunnel --metrics 127.0.0.1:60123 --loglevel info --no-autoupdate run
     depends_on:
       nginx:
