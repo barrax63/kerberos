@@ -278,7 +278,7 @@ Edit the file in `config/` and commit it, then `docker compose build && docker c
 
 ### Playlists
 
-*Einrichtung → Wiedergabelisten*. A list contains music, ads and announcements. They play in order, or shuffled without repetition: either whole songs, so that every caller hears a different one first, or all parts of all songs mixed. In between, up to four groups can be mixed in, for example an ad after every title, or "You are caller number three" after every second one. A title can consist of several files that always play together.
+*Einrichtung → Wiedergabelisten*. A list contains music, ads and announcements. They play in order, or shuffled without repetition: either whole songs, each caller starting with a different one than the caller before, or all parts of all songs mixed. In between, up to four groups can be mixed in, for example an ad after every title, or "You are caller number three" after every second one. A title can consist of several files that always play together.
 
 A list can be used in several flows and blocks. Within a call it continues where it stopped.
 

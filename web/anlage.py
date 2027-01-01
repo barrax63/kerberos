@@ -30,7 +30,7 @@ MAX_LINES = 5
 SCHEMA, KEEP, MAX_BYTES = 7, 50, 200 * 1024
 ROUTES = {"whitelist": "Whitelist", "blacklist": "Blacklist", "unbekannt": "Alle anderen"}
 NOTICES = re.compile(r"record-warning|hinweis-[0-9a-f]{8}")  # Ansagen, die auf die Aufzeichnung hinweisen, siehe ansagen.py
-MIXES, MAX_CLASSES = 12, 600  # so viele Mischungen je Wiedergabeliste, so viele insgesamt (auch fuer alte Anrufe)
+MIXES, MAX_MIXES, MAX_CLASSES = 12, 60, 600  # Mischungen je Wiedergabeliste mindestens und hoechstens, insgesamt (auch fuer alte Anrufe)
 ORDERS = {"songs": "zufällig, Lieder am Stück", "list": "der Reihe nach", "shuffle": "zufällig", "once": "der Reihe nach, nur einmal"}
 MAX_STEPS, MAX_DEPTH = 200, 4
 
@@ -571,23 +571,34 @@ def songs_of(items):
     return out
 
 
-def mix(entry, dice):
-    """Eine Reihenfolge fuer die Zeit, in der das Telefon klingelt. Danach beginnt sie von vorn."""
-    def order(items, how, first=False):
-        items = list(items)
-        if how == "songs":
-            songs = songs_of(items)
-            dice.shuffle(songs)
-            return [items[i] for song in songs for i in song]
-        if how == "shuffle":
-            head = [items.pop(0)] if first else []
-            dice.shuffle(items)
-            items = head + items
-        return items
+def starts(entry):
+    """Wie viele Anfaenge moeglich sind: Lieder oder einzelne Titel."""
+    if entry["order"] == "songs":
+        return len(songs_of(entry["items"]))
+    return len(entry["items"]) if entry["order"] == "shuffle" and not entry.get("first") else 1
+
+
+def mix_count(entry):
+    """Ein Vielfaches der Anfaenge, damit jeder gleich oft vorkommt."""
+    many = starts(entry)
+    return min(MAX_MIXES, -(-MIXES // many) * many)
+
+
+def mix(entry, dice, begin=None, inserts_begin=()):
+    """Eine Reihenfolge fuer die Zeit, in der das Telefon klingelt. Danach beginnt sie von vorn.
+    begin: Nummer des Lieds oder Titels am Anfang, inserts_begin: dasselbe je Einlage."""
+    def order(items, how, first=False, begin=None):
+        units = songs_of(items) if how == "songs" else [[i] for i in range(len(items))]
+        if how in ("songs", "shuffle"):
+            head = units.pop(0 if first and how == "shuffle" else begin) if begin is not None or first and how == "shuffle" else None
+            dice.shuffle(units)
+            units = ([head] if head else []) + units
+        return [items[i] for unit in units for i in unit]
     rounds = min(20, max([1, *(-(-len(i["items"]) * i["every"] // len(entry["items"])) for i in entry["inserts"])]))
-    inserts, out, count = [(i["every"], order(i["items"], i["order"]), i["order"] == "once") for i in entry["inserts"]], [], 0
+    begins = list(inserts_begin) or [None] * len(entry["inserts"])
+    inserts, out, count = [(i["every"], order(i["items"], i["order"], begin=b), i["order"] == "once") for i, b in zip(entry["inserts"], begins)], [], 0
     for number in range(rounds):
-        for item in order(entry["items"], entry["order"], entry["first"] and not number):
+        for item in order(entry["items"], entry["order"], entry["first"] and not number, None if number else begin):
             out += item
             count += 1
             for every, items, once in inserts:
@@ -598,18 +609,22 @@ def mix(entry, dice):
 
 
 def class_name(entry):
-    """Haengt am Inhalt, nicht am Namen: Alte Anrufe zeigen weiter, was damals lief."""
-    return "warte-" + hashlib.sha256(json.dumps([entry[k] for k in ("order", "first", "items", "inserts")]).encode()).hexdigest()[:8]
+    """Haengt am Inhalt, nicht am Namen: Alte Anrufe zeigen weiter, was damals lief. Die 2 steht fuer die Art zu mischen."""
+    return "warte-" + hashlib.sha256(json.dumps([2, *(entry[k] for k in ("order", "first", "items", "inserts"))]).encode()).hexdigest()[:8]
 
 
 def mixes(config):
-    """{Klasse: Dateien} fuer alle Listen, die beim Klingeln laufen."""
+    """{Klasse: Dateien} fuer alle Listen, die beim Klingeln laufen. Die Anrufer bekommen sie reihum,
+    deshalb beginnen aufeinander folgende Mischungen mit verschiedenen Liedern und Einlagen."""
     out, ringing = {}, {s["list"] for flow in config["flows"] for s in every_step(flow) if s["type"] == "ring"}
     for entry in config["lists"]:
         if entry["id"] in ringing and entry["items"]:
             name = class_name(entry)
             dice = random.Random(name)
-            out.update({f"{name}-{n}": mix(entry, dice) for n in range(1, MIXES + 1)})
+            turns = [dice.sample(range(many), many) for many in (starts(e) for e in (entry, *entry["inserts"]))]
+            for n in range(mix_count(entry)):
+                begin, *others = (turn[n % len(turn)] for turn in turns)
+                out[f"{name}-{n + 1}"] = mix(entry, dice, begin, others)
     return out
 
 
@@ -700,7 +715,7 @@ def render_dialplan(config, version):
     """Je Liste ein Kontext, der den Ablauf auswaehlt, je Ablauf und Menue ein weiterer."""
     phones = {p["id"]: p["number"] for p in config["phones"]}
     flows = {f["id"]: f for f in config["flows"]}
-    lists = {entry["id"]: (f"L{n}", class_name(entry)) for n, entry in enumerate(config["lists"], 1)}
+    lists = {entry["id"]: (f"L{n}", class_name(entry), mix_count(entry)) for n, entry in enumerate(config["lists"], 1)}
     out = [WARNING, "\n[globals](+)\n", f"KERBEROS_VERSION={version}\n", *render_lists(config)]
     if config["lines"]:
         first = main_line(config)
@@ -755,7 +770,10 @@ def render_dialplan(config, version):
                     if limited:
                         context.add("Set(TIMEOUT(absolute)=0)")  # die Hoechstdauer soll kein Gespraech beenden
                     if step["list"]:
-                        context.add(f"Set(ABLAUF={lists[step['list']][1]}-${{RAND(1,{MIXES})}})")
+                        pool, music, many = lists[step["list"]]
+                        # Reihum, nach einem Neustart von Asterisk ab einer zufaelligen Stelle
+                        context.add(f'Set(GLOBAL(RUNDE_{pool})=${{IF($["${{GLOBAL(RUNDE_{pool})}}"=""]?${{RAND(1,{many})}}:$[0${{GLOBAL(RUNDE_{pool})}}%{many}+1])}})')
+                        context.add(f"Set(ABLAUF={music}-${{GLOBAL(RUNDE_{pool})}})")
                         context.add(f"Set(ENDE=$[${{EPOCH}}+{step['seconds']}])")
                         context.add(f"Dial({target},$[${{ENDE}}-${{EPOCH}}],m(${{ABLAUF}})U(telefoncodec))", f"klingeln{n}")
                         # Beendet die Fritzbox das Klingeln vorzeitig, klingelt es weiter bis zum Ende der Wartezeit
