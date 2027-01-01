@@ -396,7 +396,7 @@ def running_call(call_id, rows):
     """Angaben zu einem laufenden Anruf, die sonst erst am Ende im Protokoll stehen."""
     contexts = {row["context"].split("-menue-")[0] for row in rows}  # fuer Anrufe vor den Regeln je Anschluss
     notes = [row["data"].split() for row in rows if row["app"] == "NoOp"]
-    noted = lambda word: next((n[1] for n in notes if len(n) > 1 and n[0] == word), "")
+    noted = lambda word: "+".join(n[1] for n in notes if len(n) > 1 and n[0] == word)
     peer = next((row["channel"] for row in rows if row["app"] == "AppDial"), "")
     return {"id": call_id, "start": int(rows[0]["time"]), "number": normalize(rows[0]["number"]) or "", "result": "", "talk": 0,
             "flow": noted("ABLAUF"), "path": noted("PFAD") or ("whitelist" if "whitelist" in contexts else "blacklist" if contexts & {"blacklist", "hotline"} else "unbekannt"),
@@ -447,7 +447,7 @@ def call_detail(call_id):
                           "levels": info[1][:max(1, math.ceil((finish - start) / STEP))]})
             start = finish
 
-    menu = False
+    menu, noted_keys = False, any(row["data"] == "TASTE ?" for row in rows)
     for index, row in enumerate(rows):
         mine, app = row["channel"] == own, row["app"].lower()
         if row["type"] == "ANSWER" and mine and answered is None:
@@ -471,7 +471,7 @@ def call_detail(call_id):
             continue
         stop = next((at(r) for r in rows[index + 1:] if r["type"] == "APP_END" and r["channel"] == own and r["app"] == row["app"]), end)
         # Falsche Tasten, und alle Tasten aus der Zeit vor TASTE: daran, wo der Dialplan weitermacht
-        if menu and (row["exten"] == "i" or row["context"] == "hotline" and row["exten"] in ("1", "2")):
+        if menu and (row["exten"] == "i" and not noted_keys or row["context"] == "hotline" and row["exten"] in ("1", "2")):
             keys.append({"at": at(row), "key": row["exten"] if row["exten"] != "i" else "?"})
         if app in ("playback", "background"):
             add(row["data"].split(",")[0].split("&"), at(row), stop)
@@ -479,7 +479,7 @@ def call_detail(call_id):
         elif app == "mixmonitor":
             record = {"start": at(row), "file": os.path.basename(row["data"].split(",")[0])}
         elif app == "record":
-            record = {"start": at(row), "file": os.path.basename(row["data"].split(",")[0]), "voicemail": True}
+            record = {"start": at(row), "file": os.path.basename(row["data"].split(",")[0]), "voicemail": True, "before": bool(record)}
         elif app == "dial":
             picked = next((at(r) for r in rows[index + 1:] if r["type"] == "ANSWER" and r["app"] == "AppDial"), None)
             until = picked if picked is not None and picked <= stop else stop

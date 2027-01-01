@@ -235,7 +235,7 @@ class Rules(unittest.TestCase):
         say = lambda name: {"type": "say", "sounds": [name]}
         ring, mail = {"type": "ring", "phones": ["haustelefon"], "seconds": 30, "list": "warteschleife", "busy": []}, {"type": "voicemail", "seconds": 60}
         notice, plain = say("record-warning"), say("busy")
-        menu = lambda *branch: {"type": "menu", "sound": "menu-select", "invalid": "invalid", "seconds": 5, "tries": 3, "fallback": "1", "keys": {"1": [plain], "2": list(branch)}}
+        menu = lambda *branch: {"type": "menu", "sound": "menu-select", "none": [], "wrong": [], "seconds": 5, "tries": 3, "fallback": "1", "keys": {"1": [plain], "2": list(branch)}}
         for steps, fine in (([notice, mail], True), ([notice, plain, mail], True), ([plain, mail], False), ([notice, ring, mail], False), ([notice, ring, plain, mail], False),
                             ([plain, ring, notice, mail], True), ([notice, menu(mail)], True), ([notice, menu(ring, plain, mail)], False), ([plain, menu(notice, mail)], True),
                             ([notice, {"type": "repeat", "times": 2, "steps": [ring]}, plain, mail], False), ([plain, {"type": "repeat", "times": 2, "steps": [notice]}, mail], True)):
@@ -294,7 +294,7 @@ class Render(unittest.TestCase):
         hotline = next(f for f in config["flows"] if f["id"] == "hotline")
         text = anlage.render_dialplan(config, 1)
         self.assertIn("Set(ENDZIEL=ende-hotline)", text)
-        for bad in ({"type": "play", "list": "lied", "amount": "endless", "count": 1}, {"type": "voicemail", "seconds": 60}, {"type": "back"}):  # endlos, schon aufgezeichnet, kein Menue
+        for bad in ({"type": "play", "list": "lied", "amount": "endless", "count": 1}, {"type": "record"}, {"type": "back"}):  # endlos, schon aufgezeichnet, kein Menue
             hotline["end"] = [{"type": "say", "sounds": ["record-warning"]}, bad]
             self.assertTrue(anlage.problems(config), bad)
         hotline["end"] = [{"type": "ring", "phones": ["haustelefon"], "seconds": 20, "list": "", "busy": []}]
@@ -309,6 +309,73 @@ class Render(unittest.TestCase):
         self.assertEqual(anlage.problems(config), [])
         branch = re.search(r"\[zweig-hotline-\d+\].*?Hangup", anlage.render_dialplan(config, 1), re.S)[0]
         self.assertRegex(branch, r"Goto\(menue-hotline-\d+,s,1\)")
+
+
+class Ways(unittest.TestCase):
+    say = staticmethod(lambda name="busy": {"type": "say", "sounds": [name]})
+    mail = {"type": "voicemail", "seconds": 60}
+
+    def setUp(self):
+        anlage.SOUNDS = REPO
+        self.config = {**copy.deepcopy(FULL), "fritzbox": "192.168.178.1", "lines": [{"id": 1, "name": "", "user": "telefon1", "password": ""}],
+                       "times": [{"id": "nacht", "name": "Nacht", "days": [1, 2, 3, 4, 5, 6, 7], "from": "22:00", "to": "07:00"}]}
+
+    def flow(self, name="direkt"):
+        return next(f for f in self.config["flows"] if f["id"] == name)
+
+    def fork(self, by, *ways, rest=()):
+        return {"type": "switch", "by": by, "ways": [{"when": w, "steps": s} for w, s in ways], "else": list(rest)}
+
+    def test_switch_is_translated(self):
+        self.flow()["steps"] = [self.fork("time", ("nacht", [self.say("welcome")])), self.fork("list", ("whitelist", []), ("blacklist", [{"type": "hangup"}])),
+                                self.fork("line", ("1", [self.say()])), self.fork("random", (30, [self.say()]), (50, []), rest=[self.say("redirect")]), self.say()]
+        self.assertEqual(anlage.problems(self.config), [])
+        text = anlage.render_dialplan(self.config, 1).split("[ablauf-direkt]")[1].split("\n[")[0]
+        for part in ("GotoIfTime(22:00-23:59,", "GotoIfTime(00:00-06:59,", '"${PFAD}"="blacklist"', '"${ANSCHLUSS}"="1"', "${ZUFALL}<=30]", "${ZUFALL}<=80]"):
+            self.assertIn(part, text)
+        for label in re.findall(r"\?(weg\w+)\)|Goto\((weg\w+)\)", text):
+            self.assertIn(f" same => n({''.join(label)}),", text)
+        anlage.describe(self.config)
+
+    def test_bad_switches(self):
+        for step in (self.fork("random", (60, []), (50, [])), self.fork("random", ("x", [])), self.fork("time", ("weg", [])), self.fork("list", ("blacklist", []), ("blacklist", [])),
+                     self.fork("mond", (1, [])), self.fork("line", ("4", [])), self.fork("line")):
+            self.flow()["steps"] = [step, self.say()]
+            self.assertTrue(anlage.problems(self.config), step)
+
+    def test_nothing_after_the_end(self):
+        stop = {"type": "hangup"}
+        for steps, fine in (([self.say(), stop], True), ([stop, self.say()], False), ([self.fork("random", (50, [stop]), rest=[stop]), self.say()], False),
+                            ([self.fork("random", (50, [stop])), self.say()], True), ([{"type": "repeat", "times": 2, "steps": [self.say(), stop]}], False)):
+            self.flow()["steps"] = steps
+            self.assertEqual(anlage.problems(self.config) == [], fine, steps)
+
+    def test_notice_on_every_way_to_the_voicemail(self):
+        told, plain, stop = self.say("record-warning"), self.say(), {"type": "hangup"}
+        for steps, fine in (([plain, self.fork("random", (50, [told])), self.mail], False), ([plain, self.fork("random", (50, [told]), rest=[told]), self.mail], True),
+                            ([plain, self.fork("random", (50, [stop]), rest=[told]), self.mail], True), ([told, self.fork("random", (50, [self.mail])), plain], True)):
+            self.flow()["steps"] = steps
+            self.assertEqual(anlage.problems(self.config) == [], fine, steps)
+
+    def test_jumps(self):
+        self.flow("hotline")["steps"][4].update(fallback="", none=[{"type": "flow", "flow": "voicemail"}])
+        self.assertEqual(anlage.problems(self.config), [])
+        text = anlage.render_dialplan(self.config, 1)
+        self.assertIn("exten => ohne,1,NoOp(KEINE TASTE)\n same => n,Goto(ablauf-voicemail,s,1)", text)
+        target = text.split("[ablauf-voicemail]")[1].split("\n[")[0]
+        self.assertLess(target.index("TIMEOUT(absolute)=0"), target.index("Playback"))  # die Hoechstdauer der Hotline gilt hier nicht
+        self.flow("voicemail")["steps"] = [{"type": "flow", "flow": "warteschleife"}]
+        self.flow("warteschleife")["steps"] = [{"type": "flow", "flow": "hotline"}]
+        self.assertTrue(any("zu sich selbst" in p for p in anlage.problems(self.config)))
+        self.flow("voicemail")["steps"] = [{"type": "flow", "flow": "weg"}]
+        self.assertTrue(anlage.problems(self.config))
+
+    def test_answers_only_when_something_is_heard(self):
+        ring = {"type": "ring", "phones": ["haustelefon"], "seconds": 30, "list": "", "busy": []}
+        self.flow()["steps"] = [self.fork("list", ("blacklist", [{"type": "hangup"}])), ring, self.say()]
+        text = anlage.render_dialplan(self.config, 1).split("[ablauf-direkt]")[1].split("\n[")[0]
+        self.assertEqual(text.count("Answer()"), 1)
+        self.assertLess(text.index("Dial("), text.index("Answer()"))
 
 
 class Store(unittest.TestCase):
