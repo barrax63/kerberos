@@ -313,11 +313,11 @@ def sound_list():
     uses = {}
     for config, note in configs:
         for flow in config["flows"]:
-            for name in anlage.step_sounds(flow["steps"]):
+            for name in anlage.step_sounds(flow):
                 uses.setdefault(name, []).append(flow["name"] + note)
-        for name in anlage.sounds_of(config) - {s for flow in config["flows"] for s in anlage.step_sounds(flow["steps"])} | {
-                f"spot-{s}" for s in config["spots"]} | {s for p in config["positions"] for s in p} | {config["goodbye"]}:
-            uses.setdefault(name, []).append("Musik und Spots" + note)
+        for entry in config["lists"]:
+            for name in anlage.list_sounds(entry):
+                uses.setdefault(name, []).append(f"Liste {entry['name']}{note}")
     for name in anlage.available():
         kind, number = ansagen.kind(name), name.rpartition("-")[2]
         label, text = known.get(name) or [f"Ohne Namen, Teil {number}" if kind == "musik" else name, ""]
@@ -677,19 +677,11 @@ def change_config(action, form, account, confirm):
     return {"version": str(answer.get("version") or form.get("version") or "")}
 
 
-def blocks(steps):
-    """Alle Bausteine eines Ablaufs, auch verschachtelte."""
-    for step in steps:
-        yield step["type"]
-        for inner in (step.get("steps", []), *step.get("keys", {}).values()):
-            yield from blocks(inner)
-
-
 def flow_facts(config):
     """Was die Oberflaeche ueber die Ablaeufe wissen muss, auch ohne das Recht an der Einrichtung."""
     flows = {}
     for flow in config["flows"]:
-        kinds = set(blocks(flow["steps"]))
+        kinds = {step["type"] for step in anlage.every_step(flow)}
         flows[flow["id"]] = {"name": flow["name"], "ring": "ring" in kinds, "voicemail": "voicemail" in kinds}
     return {"flows": flows, "ways": {key: flows[choice[""]]["name"] for key, choice in config["routes"]["default"].items()}}
 

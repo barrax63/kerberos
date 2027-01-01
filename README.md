@@ -252,15 +252,15 @@ In Kerberos under *Einrichtung*. Every flow is a list of building blocks. *Neuer
 
 | Block | |
 | --- | --- |
-| Ansage | one or more announcements |
-| Haustelefon klingelt | rings an internal phone, with the ringing tone or with music and ads |
+| Abspielen | announcements, or a playlist for a number of titles, for minutes or until the maximum length |
+| Haustelefon klingelt | rings one or more internal phones at once. The caller hears the ringing tone or a playlist. *Busy* can have its own path |
 | Menü | the caller presses a key, each key has its own blocks. *Zurück zum Menü* returns to it |
 | Voicemail | tone, then records a message |
-| Warteschleife, Musik, Pause | music, position and ad; one piece of music; silence |
+| Pause | silence |
 | Wiederholen | plays its blocks several times or until the maximum length |
 | Aufzeichnen | records the call from here on |
 
-Kerberos checks the flow while you edit it, for example that callers are told before they are recorded. Before a voicemail this notice must come after the last ringing. The maximum length of a flow does not end a conversation once somebody has picked up.
+Kerberos checks the flow while you edit it, for example that callers are told before they are recorded. Before a voicemail this notice must come after the last ringing. The maximum length of a flow does not end a conversation once somebody has picked up, and has its own blocks for what comes then.
 
 1. *Als Entwurf speichern*. Nothing changes for callers yet.
 2. Choose the flow under [Wer erlebt was](#who-gets-what-and-when).
@@ -276,7 +276,13 @@ Edit the file in `config/` and commit it, then `docker compose build && docker c
 
 `config/extensions.conf` only holds the fixed helper routines. The flows themselves are generated at every start and with every publication into `/etc/asterisk/kerberos/`, so changes to those files are lost.
 
-### Announcements and ads
+### Playlists
+
+*Einrichtung → Wiedergabelisten*. A list contains music, ads and announcements, in order or shuffled without repetition. In between, up to four groups can be mixed in, for example an ad after every title, or "You are caller number three" after every second one. A title can consist of several files that always play together.
+
+A list can be used in several flows and blocks. Within a call it continues where it stopped.
+
+### Announcements, music and ads
 
 Kerberos starts without announcements, only with the tone for the voicemail. Until you add some, all calls ring straight through and the blacklist is turned away.
 
@@ -285,13 +291,12 @@ In Kerberos under *Ansagen*: listen to all of them, record new ones with the mic
 A new recording is not used anywhere yet:
 
 - Announcement: *Einrichtung*, edit the flow, choose it there, then publish.
-- Ad: *Einrichtung → Musik und Spots*, tick it, then publish.
+- Music, ads and queue positions: put them into a playlist under *Einrichtung → Wiedergabelisten* and choose the list in the flow, then publish.
 
 If the announcement tells callers that they are being recorded, choose *Ansage mit Hinweis auf die Aufzeichnung*. Recording flows require one.
 
-- Music: upload a file with the type *Musik für die Warteschleife* or *Musik „Lied“*. Up to 200 seconds are used and cut into pieces. Choose it under *Einrichtung → Musik und Spots*, then publish. Use only music you are allowed to play to callers.
+- Music: upload a file with the type *Musik*. Up to 200 seconds are used and cut into parts. Use only music you are allowed to play to callers.
 
-- Queue position and the announcement at the end of the maximum length: *Einrichtung → Musik und Spots*.
 
 Everything that is not in use can be deleted. Existing files are never overwritten, so older versions of the configuration still sound the same.
 

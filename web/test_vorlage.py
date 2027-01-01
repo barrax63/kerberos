@@ -4,8 +4,9 @@ import os
 
 import anlage
 
-FULL = {
-    "schema": anlage.SCHEMA,
+# Aufbau wie in Schema 5, mit einer Musik fuer alles
+OLD = {
+    "schema": 5,
     "fritzbox": "",
     "lines": [],
     "phones": [{"id": "haustelefon", "name": "Haustelefon", "number": "**610"}],
@@ -43,6 +44,7 @@ FULL = {
     ],
 }
 
+FULL = anlage.upgrade(OLD)
 SOUNDS = ["beep", *sorted(anlage.sounds_of(FULL)), "redirect"]
 
 
