@@ -51,8 +51,9 @@ input::placeholder, textarea::placeholder { color: var(--dim); opacity: .8; }
 .side nav a:hover, .side .logout:hover { background: var(--side-on); color: #fff; }
 .side nav a[aria-current] { color: #fff; font-weight: 600; }
 .side :focus-visible { outline-color: #fff; }
-.source { color: var(--dim); font-size: .82rem; } .content > .source { display: none; }
-.side .source { margin-top: auto; padding: .4rem .7rem; } .side .source + .logout { margin-top: 0; }
+.source, .language { color: var(--dim); font-size: .82rem; } .source a, .language a { color: inherit; } .source a { margin-right: 1rem; } .side .source a { display: block; margin: .3rem 0; } .content > .source { display: none; }
+.login .language { margin-top: 1.5rem; text-align: center; }
+.side .source { margin: auto 0 0; padding: .4rem .7rem; } .side .source + .logout { margin-top: 0; }
 main.content { min-width: 0; width: 100%; max-width: 1400px; margin: 0 auto; padding: 1.75rem 2rem calc(2.5rem + var(--player)); }
 .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; margin-bottom: 1.25rem; }
 .head .actions { align-items: center; display: flex; flex-wrap: wrap; gap: .5rem; }

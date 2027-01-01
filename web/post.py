@@ -18,9 +18,11 @@ from email.utils import formatdate, make_msgid
 
 import anlage
 import lists
+import sprache
+from sprache import tr
 
 SETTINGS, SECRET, STATE = "post.json", "post-zugang.json", "post-stand.json"
-EMPTY = {"on": False, "host": "", "port": 465, "user": "", "from": "", "to": [], "attach": False, "link": ""}
+EMPTY = {"on": False, "host": "", "port": 465, "user": "", "from": "", "to": [], "attach": False, "link": "", "language": "de"}
 RECORDINGS = os.environ.get("RECORDINGS_DIR", "/opt/asterisk/recordings")
 CALLS = os.environ.get("CALLS_FILE", "/var/log/asterisk/calls.csv")
 SETTLE, MIN_SECONDS, GIVE_UP, TEST_PAUSE = 8, 2, 24 * 3600, 20
@@ -35,26 +37,28 @@ def matches(pattern, value, longest):
 def check(value):
     """Verstaendliche Maengel der Einstellungen."""
     if not isinstance(value, dict) or value.keys() != EMPTY.keys() or not all(type(value[k]) is bool for k in ("on", "attach")) \
-            or not isinstance(value["to"], list) or len(value["to"]) > 5 or not (value["link"] == "" or matches(r"https://[A-Za-z0-9.-]+(:\d+)?", value["link"], 200)):
-        return ["Die Angaben sind unvollständig."]
+            or not isinstance(value["to"], list) or len(value["to"]) > 5 or not (value["link"] == "" or matches(r"https://[A-Za-z0-9.-]+(:\d+)?", value["link"], 200)) or value["language"] not in sprache.NAMES:
+        return [tr("Die Angaben sind unvollständig.")]
     problems = []
     if not value["on"] and not value["host"]:
         return []
     if not matches(r"([a-z0-9-]+\.)+[a-z][a-z0-9-]+", value["host"], 200):
-        problems.append("Der Postausgangsserver muss ein Name sein, zum Beispiel smtp.example.org.")
+        problems.append(tr("Der Postausgangsserver muss ein Name sein, zum Beispiel smtp.example.org."))
     if value["port"] not in (465, 587) or type(value["port"]) is not int:
-        problems.append("Als Port gehen nur 465 und 587, beide verschlüsselt.")
+        problems.append(tr("Als Port gehen nur 465 und 587, beide verschlüsselt."))
     if not (isinstance(value["user"], str) and 0 < len(value["user"]) <= 200 and value["user"].isprintable()):
-        problems.append("Der Benutzername des Postfachs fehlt.")
+        problems.append(tr("Der Benutzername des Postfachs fehlt."))
     if not matches(ADDRESS, value["from"], 200):
-        problems.append("Die Absenderadresse ist ungültig.")
+        problems.append(tr("Die Absenderadresse ist ungültig."))
     if not value["to"] or not all(matches(ADDRESS, a, 200) for a in value["to"]):
-        problems.append("Bitte mindestens eine gültige Empfängeradresse angeben.")
+        problems.append(tr("Bitte mindestens eine gültige Empfängeradresse angeben."))
     return problems
 
 
 def settings():
     found = anlage.raw(SETTINGS)
+    if isinstance(found, dict):
+        found = {"language": "de", **found}  # fehlt in aelteren Einstellungen
     return found if isinstance(found, dict) and not check(found) else dict(EMPTY)
 
 
@@ -115,16 +119,16 @@ def deliver(value, message):
 
 
 def explain(err):
-    for kind, text in ((smtplib.SMTPAuthenticationError, "Das Postfach hat Benutzername oder Kennwort abgelehnt."),
-                       (smtplib.SMTPRecipientsRefused, "Der Server nimmt die Empfängeradresse nicht an."),
-                       (smtplib.SMTPSenderRefused, "Der Server nimmt die Absenderadresse nicht an."),
-                       (smtplib.SMTPNotSupportedError, "Der Server bietet keine verschlüsselte Anmeldung an."),
-                       (ssl.SSLError, "Die verschlüsselte Verbindung kam nicht zustande, passt der Port?"),
-                       (socket.gaierror, "Der Postausgangsserver wurde nicht gefunden."),
-                       (TimeoutError, "Der Postausgangsserver antwortet nicht.")):
+    for kind, text in ((smtplib.SMTPAuthenticationError, tr("Das Postfach hat Benutzername oder Kennwort abgelehnt.")),
+                       (smtplib.SMTPRecipientsRefused, tr("Der Server nimmt die Empfängeradresse nicht an.")),
+                       (smtplib.SMTPSenderRefused, tr("Der Server nimmt die Absenderadresse nicht an.")),
+                       (smtplib.SMTPNotSupportedError, tr("Der Server bietet keine verschlüsselte Anmeldung an.")),
+                       (ssl.SSLError, tr("Die verschlüsselte Verbindung kam nicht zustande, passt der Port?")),
+                       (socket.gaierror, tr("Der Postausgangsserver wurde nicht gefunden.")),
+                       (TimeoutError, tr("Der Postausgangsserver antwortet nicht."))):
         if isinstance(err, kind):
             return text
-    return f"Der Versand ist fehlgeschlagen ({type(err).__name__})."
+    return tr("Der Versand ist fehlgeschlagen ({0}).", type(err).__name__)
 
 
 def compose(value, subject, text, attachment=None):
@@ -148,12 +152,13 @@ def test():
     value = settings()
     if not value["host"]:
         raise ValueError("nicht eingerichtet")
+    sprache.use(value["language"])
     with LOCK:
         if time.time() - state().get("tested", 0) < TEST_PAUSE:
-            return "Bitte einen Moment warten, die letzte Testnachricht ist gerade erst raus."
+            return tr("Bitte einen Moment warten, die letzte Testnachricht ist gerade erst raus.")
         remember(tested=time.time())
     try:
-        deliver(value, compose(value, "Kerberos: Testnachricht", f"Der Versand funktioniert. Bei einer neuen Voicemail kommt eine E-Mail wie diese.\n\n{value['link']}\n"))
+        deliver(value, compose(value, tr("Kerberos: Testnachricht"), tr("Der Versand funktioniert. Bei einer neuen Voicemail kommt eine E-Mail wie diese.") + f"\n\n{value['link']}\n"))
     except (OSError, smtplib.SMTPException, UnicodeError) as err:
         report(err)
         return explain(err)
@@ -185,16 +190,16 @@ def describe(name, info, value):
     if not row and time.time() - info.st_mtime < 120:
         return None
     known = next((entries[number] for entries in lists.load().values() if number in entries), "") if number else ""
-    shown = ("0" + number[3:] if number.startswith("+49") else number) or "unterdrückter Nummer"
+    shown = ("0" + number[3:] if number.startswith("+49") else number) or tr("unterdrückter Nummer")
     who = f"{known} ({shown})" if known else shown
-    lines = [f"Neue Nachricht von {who}", "", time.strftime("Aufgenommen am %d.%m.%Y um %H:%M Uhr", time.localtime(start)), f"Länge: {seconds // 60}:{seconds % 60:02d} Minuten"]
+    lines = [tr("Neue Nachricht von {0}", who), "", time.strftime(tr("Aufgenommen am %d.%m.%Y um %H:%M Uhr"), time.localtime(start)), tr("Länge: {0} Minuten", f"{seconds // 60}:{seconds % 60:02d}")]
     config = anlage.active()
     line = next((e for e in config["config"]["lines"] if row and str(e["id"]) == row[10]), None) if config else None
     if line:
-        lines.append(f"Angerufen: {anlage.line_title(line)}")
+        lines.append(tr("Angerufen: {0}", anlage.line_title(line)))
     if value["link"]:
-        lines += ["", "Anhören: " + value["link"] + (f"/calls/{row[6]}" if row and re.fullmatch(r"[\w.-]+", row[6]) else "/recordings/")]
-    return f"Voicemail von {known or shown}", "\n".join(lines) + "\n"
+        lines += ["", tr("Anhören: ") + value["link"] + (f"/calls/{row[6]}" if row and re.fullmatch(r"[\w.-]+", row[6]) else "/recordings/")]
+    return tr("Voicemail von {0}", known or shown), "\n".join(lines) + "\n"
 
 
 def waiting(until):
@@ -216,6 +221,7 @@ def turn():
     value, now = settings(), state()
     if not value["on"] or time.time() < now.get("next", 0):
         return
+    sprache.use(value["language"])
     for changed, name, info in waiting(now.get("until") or [time.time(), ""]):
         done = {"until": [changed, name], "tries": 0, "next": 0}
         if (info.st_size - 44) / 32000 < MIN_SECONDS:
