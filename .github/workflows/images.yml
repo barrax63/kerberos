@@ -62,7 +62,7 @@ jobs:
           for try in $(seq 30); do
             sleep 3
             link=$(docker compose logs web | grep -o 'first/[A-Za-z0-9_-]*' | tail -1)
-            [ -z "$link" ] || docker compose exec -T asterisk asterisk -rx "core show version" && break
+            if [ -n "$link" ] && docker compose exec -T asterisk asterisk -rx "core show version"; then break; fi
           done
           docker compose exec -T -e LINK="$link" web python3 - < .github/smoke.py
       - name: Logs
