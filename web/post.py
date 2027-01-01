@@ -1,0 +1,265 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""E-Mail bei neuer Voicemail. Einstellungen liest server.py, verschickt wird nur aus agent.py.
+
+Der Webprozess hat kein Internet und sieht das Kennwort des Postfachs nicht.
+"""
+import base64
+import json
+import os
+import re
+import smtplib
+import socket
+import ssl
+import sys
+import threading
+import time
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
+
+import anlage
+import lists
+
+SETTINGS, SECRET, STATE = "post.json", "post-zugang.json", "post-stand.json"
+EMPTY = {"on": False, "host": "", "port": 465, "user": "", "from": "", "to": [], "attach": False, "link": ""}
+RECORDINGS = os.environ.get("RECORDINGS_DIR", "/opt/asterisk/recordings")
+CALLS = os.environ.get("CALLS_FILE", "/var/log/asterisk/calls.csv")
+SETTLE, MIN_SECONDS, GIVE_UP, TEST_PAUSE = 8, 2, 24 * 3600, 20
+LOCK = threading.Lock()
+ADDRESS = r"[A-Za-z0-9][A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+"
+
+
+def matches(pattern, value, longest):
+    return isinstance(value, str) and len(value) <= longest and re.fullmatch(pattern, value, re.ASCII) is not None
+
+
+def check(value):
+    """Verstaendliche Maengel der Einstellungen."""
+    if not isinstance(value, dict) or value.keys() != EMPTY.keys() or not all(type(value[k]) is bool for k in ("on", "attach")) \
+            or not isinstance(value["to"], list) or len(value["to"]) > 5 or not (value["link"] == "" or matches(r"https://[A-Za-z0-9.-]+(:\d+)?", value["link"], 200)):
+        return ["Die Angaben sind unvollständig."]
+    problems = []
+    if not value["on"] and not value["host"]:
+        return []
+    if not matches(r"([a-z0-9-]+\.)+[a-z][a-z0-9-]+", value["host"], 200):
+        problems.append("Der Postausgangsserver muss ein Name sein, zum Beispiel smtp.example.org.")
+    if value["port"] not in (465, 587) or type(value["port"]) is not int:
+        problems.append("Als Port gehen nur 465 und 587, beide verschlüsselt.")
+    if not (isinstance(value["user"], str) and 0 < len(value["user"]) <= 200 and value["user"].isprintable()):
+        problems.append("Der Benutzername des Postfachs fehlt.")
+    if not matches(ADDRESS, value["from"], 200):
+        problems.append("Die Absenderadresse ist ungültig.")
+    if not value["to"] or not all(matches(ADDRESS, a, 200) for a in value["to"]):
+        problems.append("Bitte mindestens eine gültige Empfängeradresse angeben.")
+    return problems
+
+
+def settings():
+    found = anlage.raw(SETTINGS)
+    return found if isinstance(found, dict) and not check(found) else dict(EMPTY)
+
+
+def state():
+    found = anlage.raw(STATE)
+    return found if isinstance(found, dict) else {}
+
+
+def remember(**more):
+    anlage.write(anlage.path(STATE), anlage.dump({**state(), **more}))
+
+
+def has_password():
+    return os.path.exists(anlage.path(SECRET))
+
+
+def password():
+    found = anlage.raw(SECRET)
+    return found.get("password", "") if isinstance(found, dict) else ""
+
+
+def save(value, new_password):
+    if check(value) or not isinstance(new_password, str) or len(new_password) > 200 or not (new_password == "" or new_password.isprintable()):
+        raise ValueError("ungueltige Einstellungen")
+    with LOCK:
+        before = settings()
+        if new_password:
+            anlage.write(anlage.path(SECRET), anlage.dump({"password": new_password}), 0o600)
+        elif before["host"] and before["host"] != value["host"] and has_password():
+            os.unlink(anlage.path(SECRET))  # ein Kennwort geht nie an einen anderen Server
+        if value["on"] and not before["on"]:
+            remember(until=[time.time(), ""], tries=0, next=0)  # aeltere Nachrichten nicht nachholen
+        anlage.write(anlage.path(SETTINGS), anlage.dump(value))
+
+
+def sign_in(server, user, secret):
+    if (user + secret).isascii():
+        return server.login(user, secret)
+    # smtplib kann nur ASCII, nach RFC 4616 gilt hier UTF-8
+    server.ehlo_or_helo_if_needed()
+    code, answer = server.docmd("AUTH", "PLAIN " + base64.b64encode(f"\0{user}\0{secret}".encode()).decode())
+    if code != 235:
+        raise smtplib.SMTPAuthenticationError(code, answer)
+
+
+def deliver(value, message):
+    """Nur verschluesselt und mit geprueftem Zertifikat."""
+    context = ssl.create_default_context()
+    if value["port"] == 465:
+        server = smtplib.SMTP_SSL(value["host"], 465, timeout=20, context=context)
+    else:
+        server = smtplib.SMTP(value["host"], 587, timeout=20)
+    with server:
+        if value["port"] == 587:
+            server.starttls(context=context)
+        sign_in(server, value["user"], password())
+        server.send_message(message)
+
+
+def explain(err):
+    for kind, text in ((smtplib.SMTPAuthenticationError, "Das Postfach hat Benutzername oder Kennwort abgelehnt."),
+                       (smtplib.SMTPRecipientsRefused, "Der Server nimmt die Empfängeradresse nicht an."),
+                       (smtplib.SMTPSenderRefused, "Der Server nimmt die Absenderadresse nicht an."),
+                       (smtplib.SMTPNotSupportedError, "Der Server bietet keine verschlüsselte Anmeldung an."),
+                       (ssl.SSLError, "Die verschlüsselte Verbindung kam nicht zustande, passt der Port?"),
+                       (socket.gaierror, "Der Postausgangsserver wurde nicht gefunden."),
+                       (TimeoutError, "Der Postausgangsserver antwortet nicht.")):
+        if isinstance(err, kind):
+            return text
+    return f"Der Versand ist fehlgeschlagen ({type(err).__name__})."
+
+
+def compose(value, subject, text, attachment=None):
+    message = EmailMessage()
+    message["Subject"], message["From"], message["To"] = subject, f"Kerberos <{value['from']}>", ", ".join(value["to"])
+    message["Date"], message["Message-ID"] = formatdate(localtime=True), make_msgid(domain=value["from"].rpartition("@")[2])
+    message["Auto-Submitted"] = "auto-generated"
+    message.set_content(text)
+    if attachment:
+        message.add_attachment(attachment, maintype="audio", subtype="wav", filename="nachricht.wav")
+    return message
+
+
+def report(err=None):
+    remember(last={"time": int(time.time()), "ok": err is None, "error": explain(err) if err else ""})
+    if err:
+        print(f"web-agent: E-Mail nicht verschickt: {type(err).__name__}: {err}", file=sys.stderr, flush=True)
+
+
+def test():
+    value = settings()
+    if not value["host"]:
+        raise ValueError("nicht eingerichtet")
+    with LOCK:
+        if time.time() - state().get("tested", 0) < TEST_PAUSE:
+            return "Bitte einen Moment warten, die letzte Testnachricht ist gerade erst raus."
+        remember(tested=time.time())
+    try:
+        deliver(value, compose(value, "Kerberos: Testnachricht", f"Der Versand funktioniert. Bei einer neuen Voicemail kommt eine E-Mail wie diese.\n\n{value['link']}\n"))
+    except (OSError, smtplib.SMTPException, UnicodeError) as err:
+        report(err)
+        return explain(err)
+    report()
+    return ""
+
+
+def call_of(number, start):
+    """Zeile des Anrufs im Protokoll, sie entsteht beim Auflegen."""
+    try:
+        with open(CALLS, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 64 * 1024))
+            rows = [line.split(",") for line in f.read().decode("utf-8", "replace").splitlines()]
+    except OSError:
+        return None
+    for row in reversed(rows):
+        if len(row) == 12 and row[0].isdigit() and row[3].isdigit() and row[2] == number and int(row[0]) - 5 <= start <= int(row[0]) + int(row[3]) + 5:
+            return row
+    return None
+
+
+def describe(name, info, value):
+    """(Betreff, Text) oder None, solange der Anruf noch laeuft."""
+    seconds = max(0, info.st_size - 44) // 32000
+    start, digits = info.st_mtime - seconds, name.split("-")[0]
+    number = f"+{digits}" if digits else ""
+    row = call_of(number, start)
+    if not row and time.time() - info.st_mtime < 120:
+        return None
+    known = next((entries[number] for entries in lists.load().values() if number in entries), "") if number else ""
+    shown = ("0" + number[3:] if number.startswith("+49") else number) or "unterdrückter Nummer"
+    who = f"{known} ({shown})" if known else shown
+    lines = [f"Neue Nachricht von {who}", "", time.strftime("Aufgenommen am %d.%m.%Y um %H:%M Uhr", time.localtime(start)), f"Länge: {seconds // 60}:{seconds % 60:02d} Minuten"]
+    config = anlage.active()
+    line = next((e for e in config["config"]["lines"] if row and str(e["id"]) == row[10]), None) if config else None
+    if line:
+        lines.append(f"Angerufen: {anlage.line_title(line)}")
+    if value["link"]:
+        lines += ["", "Anhören: " + value["link"] + (f"/calls/{row[6]}" if row and re.fullmatch(r"[\w.-]+", row[6]) else "/recordings/")]
+    return f"Voicemail von {known or shown}", "\n".join(lines) + "\n"
+
+
+def waiting(until):
+    """Fertige Nachrichten nach dem letzten verschickten Stand, aelteste zuerst."""
+    found = []
+    try:
+        for entry in os.scandir(RECORDINGS):
+            if entry.name.endswith("-nachricht.wav16") and entry.is_file(follow_symlinks=False):
+                info = entry.stat()
+                if [info.st_mtime, entry.name] > until and time.time() - info.st_mtime > SETTLE:
+                    found.append((info.st_mtime, entry.name, info))
+    except OSError:
+        pass
+    return sorted(found, key=lambda e: e[:2])
+
+
+def turn():
+    """Eine Runde: verschickt, was ansteht. Klappt es nicht, spaeter noch einmal, hoechstens einen Tag lang."""
+    value, now = settings(), state()
+    if not value["on"] or time.time() < now.get("next", 0):
+        return
+    for changed, name, info in waiting(now.get("until") or [time.time(), ""]):
+        done = {"until": [changed, name], "tries": 0, "next": 0}
+        if (info.st_size - 44) / 32000 < MIN_SECONDS:
+            remember(**done)
+            continue
+        text = describe(name, info, value)
+        if not text:
+            return
+        try:
+            sound = None
+            if value["attach"]:
+                with open(os.path.join(RECORDINGS, name), "rb") as f:
+                    sound = f.read()
+            deliver(value, compose(value, *text, sound))
+        except FileNotFoundError:  # inzwischen geloescht
+            remember(**done)
+            continue
+        except (OSError, smtplib.SMTPException, UnicodeError) as err:
+            report(err)
+            tries = state().get("tries", 0) + 1
+            if time.time() - changed > GIVE_UP:
+                remember(**done)
+            else:
+                remember(tries=tries, next=time.time() + min(30 * 2 ** tries, 1800))
+            return
+        remember(**done)
+        report()
+
+
+def watch():
+    while True:
+        try:
+            with LOCK:
+                turn()
+        except Exception as err:  # der Versand darf den Helfer nie anhalten
+            print(f"web-agent: E-Mail: {type(err).__name__}: {err}", file=sys.stderr, flush=True)
+        time.sleep(5)
+
+
+def view():
+    """Fuer die Oberflaeche, ohne Kennwort."""
+    last = state().get("last")
+    return {"settings": settings(), "password": has_password(), "last": last if isinstance(last, dict) else None}
+
+
+if __name__ == "__main__":
+    print(json.dumps(view(), indent=1))

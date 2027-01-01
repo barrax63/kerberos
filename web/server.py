@@ -1,0 +1,1470 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Kerberos, die Weboberflaeche der Telefonanlage: Uebersicht, Anrufe, Anruflisten, Aufnahmen.
+
+Laeuft im Container "web" hinter nginx, nginx liefert auch die Tondateien aus.
+Nur Python-Standardbibliothek. Laeuft als eigener Benutzer ohne Rechte an
+Asterisk, siehe agent.py. Umgebung: WEB_USER, WEB_PASSWORD_HASH, WEB_TOTP_SECRET.
+Fehlt etwas davon, startet die Oberflaeche, laesst aber niemanden hinein.
+"""
+import base64
+import csv
+import functools
+import getpass
+import hashlib
+import hmac
+import ipaddress
+import html
+import json
+import math
+import os
+import re
+import secrets
+import socket
+import socketserver
+import struct
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+
+import anlage
+import ansagen
+import benutzer
+import post
+from lists import LISTS, clean_name, load, normalize, render
+
+CALLS = os.environ.get("CALLS_FILE", "/var/log/asterisk/calls.csv")
+EVENTS = os.environ.get("EVENTS_FILE", "/var/log/asterisk/cel-custom/cel.csv")
+SOUNDS = os.environ.get("SOUNDS_DIR", "/var/lib/asterisk/sounds/de")
+RECORDINGS = os.environ.get("RECORDINGS_DIR", "/opt/asterisk/recordings")
+AUDIT = os.environ.get("AUDIT_FILE", "/var/log/asterisk/kerberos-audit.log")
+PORT = int(os.environ.get("WEB_PORT", "8000"))
+AGENT = os.environ.get("AGENT_SOCKET", "/run/web-agent/agent.sock")
+USER = os.environ.get("WEB_USER", "")
+PASSWORD_HASH = os.environ.get("WEB_PASSWORD_HASH", "").strip()
+TOTP = re.sub(r"[\s=-]", "", os.environ.get("WEB_TOTP_SECRET", "")).upper()
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+PATHS = (*LISTS, "unbekannt")
+MAX_BODY = 4096
+BIG_BODIES = {"/api/config/draft": anlage.MAX_BYTES + 4096, "/api/config/check": anlage.MAX_BYTES + 4096, "/api/sounds/add": ansagen.MAX_WAV * 4 // 3 + 8192}
+# Was ein Benutzer darf. Jede Adresse in GET_RIGHTS und POST_RIGHTS verlangt genau eines davon.
+RIGHTS = {"calls": "Anrufe und Live sehen", "lists": "Anruflisten ändern", "recordings": "Aufnahmen und live hören",
+          "delete": "Aufnahmen löschen", "admin": "Verwaltung und Sicherheitsprotokoll", "config": "Einrichtung sehen und Entwürfe ändern",
+          "publish": "Einrichtung veröffentlichen", "users": "Benutzer verwalten"}
+ROLES = {"verwalter": frozenset(RIGHTS), "bedienung": frozenset({"calls", "lists", "recordings"}), "ansicht": frozenset({"calls"})}
+GET_RIGHTS = (("/api/state", None), ("/api/admin", "admin"), ("/api/live/audio/", "recordings"), ("/api/live", "calls"),
+              ("/api/calls/", "calls"), ("/lists/listen.conf", "lists"), ("/recordings/file/", "recordings"),
+              ("/api/config/export", "config"), ("/api/config", "config"),
+              ("/api/sounds/file/", "config"), ("/api/sounds", "config"), ("/api/users", "users"))
+POST_RIGHTS = {"/api/logout": None, "/api/logout-all": "admin", "/api/lists": "lists", "/api/recordings/delete": "delete",
+               "/api/config/draft": "config", "/api/config/check": "config", "/api/config/discard": "config", "/api/config/restore": "config", "/api/config/publish": "publish",
+               "/api/sounds/add": "config", "/api/sounds/edit": "config", "/api/sounds/delete": "config",
+               "/api/mail/save": "publish", "/api/mail/test": "publish",
+               "/api/users/invite": "users", "/api/users/role": "users", "/api/users/remove": "users"}
+MAX_ROWS = 500
+MAX_EVENTS = 20 * 1024 * 1024  # so weit wird das Ereignisprotokoll zurueckgelesen
+SAMPLE_SECONDS, SAMPLES = 30, 2880  # Ueberwachung: 24 Stunden
+STEP = 0.1  # Sekunden je Punkt der Lautstaerkekurve
+# NIST SP 800-63B-4 (AAL2): nach 24 Stunden oder einer Stunde ohne Bedienung neu anmelden
+SESSION_SECONDS, IDLE_SECONDS, MAX_SESSIONS = 24 * 3600, 3600, 20
+LOCK_AFTER, LOCK_SECONDS, LOCK_MAX = 5, 60, 3600  # Sperre verdoppelt sich bis LOCK_MAX
+ACCOUNT_AFTER, ACCOUNT_SECONDS, ACCOUNT_MAX = 100, 30, 900  # Fehlversuche in Folge auf das Konto, von ueberall zusammen
+MIN_PASSWORD = 15
+CODE_SECONDS, CODE_TRIES = 300, 5  # nach dem Passwort: Zeit und Versuche fuer den TOTP-Code
+LOCK = threading.Lock()
+
+def agent(wait=8, **request):
+    """Bittet den Helfer mit Asterisk-Rechten, siehe agent.py."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(wait)
+        s.connect(AGENT)
+        s.sendall(json.dumps(request).encode() + b"\n")
+        with s.makefile("rb") as f:
+            answer = json.loads(f.readline() or b"{}")
+    if "result" not in answer:
+        raise OSError(f"Helfer meldet {answer.get('error', 'keine Antwort')}")
+    return answer["result"]
+
+
+def audit_log(limit=100):
+    """Neueste Eintraege des Sicherheitsprotokolls, geschrieben von agent.py."""
+    out = []
+    for path in (AUDIT, AUDIT + ".1"):
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - 128 * 1024))
+                lines = f.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+            if len(out) == limit:
+                return out
+    return out
+
+
+class UserError(Exception):
+    """Falsche Eingabe, der Text wird angezeigt."""
+
+
+def change_list(form):
+    """action save (number, name, list, old) oder delete (number)."""
+    get = lambda k: str(form.get(k) or "")
+    number = normalize(get("number"))
+    if not number:
+        raise UserError("Das ist keine gültige Rufnummer. Beispiel: 0171 1234567")
+    with LOCK:
+        data = load()
+        for entries in data.values():
+            entries.pop(number, None)
+        if get("action") == "save":
+            name, target, old = clean_name(get("name")), get("list"), normalize(get("old"))
+            if not name:
+                raise UserError("Bitte einen Namen angeben.")
+            if target not in LISTS:
+                raise UserError("Bitte eine Liste wählen.")
+            for entries in data.values():
+                entries.pop(old, None)
+            data[target][number] = name
+        elif get("action") != "delete":
+            raise UserError("Unbekannte Aktion")
+        agent(save=data)
+
+
+def list_difference(before, after):
+    show = lambda data: {(key, number): name for key, entries in data.items() for number, name in entries.items()}
+    old, new = show(before), show(after)
+    text = lambda items: "; ".join(f"{key} {number} {name}" for (key, number), name in items)[:500]
+    return {"removed": text((k, v) for k, v in old.items() if new.get(k) != v), "added": text((k, v) for k, v in new.items() if old.get(k) != v)}
+
+
+def codec(raw):
+    return raw.strip("()").split("|")[0]
+
+
+def quality(raw):
+    """verloren/empfangen/verloren gesendet/gesendet/Jitter/Laufzeit, siehe extensions.conf"""
+    try:
+        lost, received, lost_out, sent, jitter, rtt = (float(v) for v in raw.split("/"))
+    except ValueError:
+        return None
+    if not received and not sent:
+        return None
+    share = lambda part, count: round(100 * part / (part + count), 2) if part + count else None
+    return {"lossIn": share(lost, received) if received else None, "lossOut": min(round(100 * lost_out / sent, 2), 100) if sent else None,
+            "jitter": round(jitter * 1000, 1), "rtt": round(rtt * 1000, 1) or None}
+
+
+def calls():
+    """Neueste zuerst, aus dem Protokoll des Dialplans."""
+    try:
+        with open(CALLS, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 256 * 1024))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except FileNotFoundError:
+        return []
+    out = []
+    phone = {p[1]: p[2] for p in (line.split(",") for line in lines) if len(p) == 3 and p[0] == "telefon"}
+    for line in reversed(lines):
+        part = line.split(",")
+        if len(part) not in (10, 11, 12) or not part[0].isdigit() or part[1] not in PATHS:
+            continue
+        number = lambda v: int(v) if v.isdigit() else 0
+        out.append({"start": int(part[0]), "path": part[1], "number": part[2], "seconds": number(part[3]),
+                    "result": part[4], "talk": number(part[5]), "id": part[6],
+                    "codecs": [codec(part[7]), codec(part[8])], "quality": [quality(part[9]), quality(phone.get(part[6], ""))],
+                    "line": number(part[10]) if len(part) > 10 else 0,
+                    "flow": part[11] if len(part) == 12 else ""})
+        if len(out) == MAX_ROWS:
+            break
+    # Geschrieben wird beim Auflegen, sortiert nach Beginn
+    return sorted(out, key=lambda c: c["start"], reverse=True)
+
+
+def recordings():
+    """Neueste zuerst."""
+    found = []
+    try:
+        entries = list(os.scandir(RECORDINGS))
+    except FileNotFoundError:
+        return found
+    for entry in entries:
+        ext = os.path.splitext(entry.name)[1].lower()
+        if ext not in (".wav", ".wav16") or not entry.is_file(follow_symlinks=False):
+            continue
+        info = entry.stat()
+        # Das Ende der Aufnahme steht im Dateisystem, daraus ergibt sich der Anfang in jeder Zeitzone
+        seconds = duration(entry.name, info.st_size)
+        start, number = info.st_mtime - seconds, ""
+        m = re.fullmatch(r"(?:(\+?[0-9]{6,15})|.*?)-([0-9]{8}-[0-9]{6})(?:-nachricht)?\.\w+", entry.name)
+        if m:
+            try:
+                named = datetime.strptime(m[2], "%Y%m%d-%H%M%S")
+                # Aeltere Namen sind in UTC. Passt keins von beiden, wurde die Datei kopiert und der Name zaehlt
+                if all(abs(t.timestamp() - start) > 120 for t in (named.astimezone(), named.replace(tzinfo=timezone.utc))):
+                    start = named.astimezone().timestamp()
+            except (ValueError, OverflowError, OSError):
+                pass
+            digits = m[1] or ""
+            number = normalize(digits if digits[:1] in "0+" else "+" + digits) or ""
+        found.append({"file": entry.name, "start": int(start), "number": number, "seconds": seconds, "voicemail": "-nachricht." in entry.name})
+    return sorted(found, key=lambda r: r["start"], reverse=True)
+
+
+@functools.lru_cache(maxsize=2000)
+def duration(name, size):
+    """Laenge in Sekunden, die Byterate steht im WAV-Kopf."""
+    try:
+        with open(os.path.join(RECORDINGS, name), "rb") as f:
+            head = f.read(44)
+    except OSError:
+        return 0
+    rate = int.from_bytes(head[28:32], "little")
+    return (size - 44) // rate if head[:4] == b"RIFF" and size > 44 and rate else 0
+
+
+# ---- Ablauf eines Anrufs ----
+
+def magnitudes(signed):
+    """Tabelle: Byte -> Betrag 0..127, zum schnellen Umrechnen ganzer Dateien."""
+    return bytes(min(127, abs(signed(b)) >> 8) for b in range(256))
+
+
+def alaw(b):
+    b ^= 0x55
+    exponent, value = (b >> 4) & 7, ((b & 15) << 4) + 8
+    if exponent:
+        value = (value + 256) << (exponent - 1)
+    return value if b & 128 else -value
+
+
+ALAW = magnitudes(alaw)
+ALAW_LOW, ALAW_HIGH = (bytes(alaw(b) >> shift & 255 for b in range(256)) for shift in (0, 8))
+PCM_HIGH = magnitudes(lambda b: b << 8 if b < 128 else (255 - b) << 8)
+
+
+def curve(levels, per_second):
+    """Lautstaerke je STEP Sekunden, 0 (still) bis 100 (sehr laut)."""
+    size, out = int(per_second * STEP), []
+    for i in range(0, len(levels), size):
+        part = levels[i:i + size]
+        mean = sum(part) / len(part) / 127
+        out.append(max(0, min(100, round((20 * math.log10(mean) + 48) / 38 * 100))) if mean else 0)
+    return out
+
+
+@functools.lru_cache(maxsize=128)
+def sound(name, _changed):
+    """(Dauer, Kurve) einer Ansage."""
+    with open(os.path.join(SOUNDS, name + ".alaw"), "rb") as f:
+        data = f.read()
+    return len(data) / 8000, curve(data.translate(ALAW), 8000)
+
+
+@functools.lru_cache(maxsize=16)
+def voice(path, _changed):
+    with open(path, "rb") as f:
+        head = f.read(44)
+        rate = int.from_bytes(head[24:28], "little")
+        return curve(f.read()[1::2].translate(PCM_HIGH), rate) if head[:4] == b"RIFF" and rate else []
+
+
+def measured(function, name, path):
+    try:
+        return function(name, os.stat(path).st_mtime_ns)
+    except OSError:
+        return None
+
+
+def playlist(name):
+    entries, active = [], False
+    try:
+        with open(anlage.path(anlage.MUSIC), encoding="utf-8") as f:
+            for line in f:
+                line = line.split(";", 1)[0].strip()
+                if line.startswith("["):
+                    active = line == f"[{name}]"
+                elif active and line.startswith("entry="):
+                    entries.append(os.path.basename(line[6:].strip()))
+    except OSError:
+        pass
+    return entries
+
+
+def texts():
+    """{Ansage: [Name, Text]}"""
+    return {"beep": ["Signalton", ""], **{name: [str(v.get("label", name)), str(v.get("text", ""))] for name, v in ansagen.meta().items()}}
+
+
+def sound_list():
+    """Alle Ansagen, Spots und Musikstuecke fuer die Seite Ansagen."""
+    known, meta, out = texts(), ansagen.meta(), []
+    configs = [(e["config"], note) for e, note in ((anlage.active(), ""), (anlage.draft(), " (Entwurf)")) if e]
+    uses = {}
+    for config, note in configs:
+        for flow in config["flows"]:
+            for name in anlage.step_sounds(flow["steps"]):
+                uses.setdefault(name, []).append(flow["name"] + note)
+        for name in anlage.sounds_of(config) - {s for flow in config["flows"] for s in anlage.step_sounds(flow["steps"])} | {
+                f"spot-{s}" for s in config["spots"]} | {s for p in config["positions"] for s in p} | {config["goodbye"]}:
+            uses.setdefault(name, []).append("Musik und Spots" + note)
+    for name in anlage.available():
+        kind, number = ansagen.kind(name), name.rpartition("-")[2]
+        label, text = known.get(name) or [f"Ohne Namen, Teil {number}" if kind == "musik" else name, ""]
+        used = list(dict.fromkeys(uses.get(name, [])))
+        used = [u for u in used if u.removesuffix(" (Entwurf)") == u or u.removesuffix(" (Entwurf)") not in used]
+        out.append({"name": name, "label": label, "text": text, "kind": kind, "notice": bool(anlage.NOTICES.fullmatch(name)),
+                    "seconds": round(os.path.getsize(ansagen.target(name, "alaw")) / 8000, 1), "used": used,
+                    "time": meta.get(name, {}).get("time", ""), "user": meta.get(name, {}).get("user", "")})
+    return sorted(out, key=lambda s: s["label"].casefold())
+
+
+def change_sound(action, form, account):
+    """Liefert den Namen der Ansage fuers Protokoll."""
+    name, label, text = form.get("name"), clean_name(str(form.get("label") or "")), ansagen.clean_text(form.get("text") or "")
+    if action != "delete" and not label:
+        raise UserError("Bitte einen Namen angeben.")
+    if action == "add":
+        if form.get("kind") not in {**ansagen.PREFIX, **ansagen.MUSIC}:
+            raise UserError("Bitte eine Art wählen.")
+        try:
+            ansagen.samples(base64.b64decode(str(form.get("audio") or ""), validate=True))
+        except (ValueError, EOFError, ansagen.wave.Error):
+            raise UserError("Die Aufnahme ist leer, zu lang oder unlesbar. Erlaubt sind höchstens zwei Minuten.") from None
+        if len(anlage.available()) >= ansagen.MAX_OWN:
+            raise UserError(f"Mehr als {ansagen.MAX_OWN} Ansagen gehen nicht. Bitte erst alte löschen.")
+        return agent(wait=30, sound="add", kind=form["kind"], label=label, text=text, user=account.name, audio=form["audio"],
+                     set=form["set"] if type(form.get("set")) is int else None)
+    if not isinstance(name, str) or name not in anlage.available():
+        raise UserError("Diese Ansage gibt es nicht mehr.")
+    if action == "delete":
+        if name == "beep":
+            raise UserError("Den Signalton braucht die Voicemail.")
+        if ansagen.in_use(name):
+            raise UserError("Diese Ansage wird noch benutzt. Bitte zuerst unter Einrichtung ersetzen und veröffentlichen.")
+        agent(sound="delete", name=name)
+    else:
+        agent(sound="edit", name=name, label=label, text=text)
+    return name
+
+
+def sound_wav(name):
+    """Zum Anhoeren im Browser, aus der Fassung fuer das Telefonnetz."""
+    with open(ansagen.target(name, "alaw"), "rb") as f:
+        data = f.read()
+    raw = bytearray(len(data) * 2)
+    raw[0::2], raw[1::2] = data.translate(ALAW_LOW), data.translate(ALAW_HIGH)
+    return ansagen.wav(bytes(raw), 8000)
+
+
+def events(call_id):
+    """Alle Ereignisse eines Anrufs aus dem CEL-Protokoll."""
+    needle = f'"{call_id}"'.encode()
+    found = []
+    try:
+        with open(EVENTS, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - MAX_EVENTS))
+            for line in f:
+                if needle in line:
+                    found.append(line.decode("utf-8", "replace"))
+    except FileNotFoundError:
+        pass
+    keys = ("time", "type", "id", "channel", "context", "exten", "app", "data", "extra", "number")
+    rows = [dict(zip(keys, row)) for row in csv.reader(found) if len(row) == len(keys) and row[2] == call_id]
+    for row in rows:
+        row["time"] = float(row["time"])
+    return sorted(rows, key=lambda row: row["time"])
+
+
+def line_of(exten):
+    found = re.fullmatch(r"leitung([1-5])", exten)
+    return int(found[1]) if found else 1
+
+
+def running_call(call_id, rows):
+    """Angaben zu einem laufenden Anruf, die sonst erst am Ende im Protokoll stehen."""
+    contexts = {row["context"].split("-menue-")[0] for row in rows}  # fuer Anrufe vor den Regeln je Anschluss
+    notes = [row["data"].split() for row in rows if row["app"] == "NoOp"]
+    noted = lambda word: next((n[1] for n in notes if len(n) > 1 and n[0] == word), "")
+    peer = next((row["channel"] for row in rows if row["app"] == "AppDial"), "")
+    return {"id": call_id, "start": int(rows[0]["time"]), "number": normalize(rows[0]["number"]) or "", "result": "", "talk": 0,
+            "flow": noted("ABLAUF"), "path": noted("PFAD") or ("whitelist" if "whitelist" in contexts else "blacklist" if contexts & {"blacklist", "hotline"} else "unbekannt"),
+            "seconds": int(time.time() - rows[0]["time"]), "codecs": [channel_codec(rows[0]["channel"]), channel_codec(peer)],
+            "quality": [None, None], "live": True, "line": line_of(rows[0]["exten"])}
+
+
+CODECS = {}
+
+
+def channel_codec(channel):
+    if channel not in CODECS and re.fullmatch(r"PJSIP/[\w-]+", channel):
+        found = re.search(r"NativeFormats: \((\w+)", Monitor.ask("channel", name=channel))
+        if not found:
+            return ""
+        if len(CODECS) > 100:
+            CODECS.clear()
+        CODECS[channel] = found[1]
+    return CODECS.get(channel, "")
+
+
+def call_detail(call_id):
+    call = next((c for c in calls() if c["id"] == call_id), None)
+    live = not call and call_id in MONITOR.active_ids()
+    rows = events(call_id) if call or live else []
+    if not rows:
+        return {"call": call, "flow": None} if call else None
+    call = call or running_call(call_id, rows)
+    zero, own = rows[0]["time"], rows[0]["channel"]
+    at = lambda row: round(row["time"] - zero, 2)
+    end = next((at(row) for row in rows if row["type"] == "HANGUP" and row["channel"] == own), round(time.time() - zero, 2) if live else at(rows[-1]))
+    known, heard, keys, rings, talks = texts(), [], [], [], []
+    answered = record = by = None
+
+    def add(names, start, stop):
+        for name in names:
+            if start >= stop - 0.02:
+                return
+            info = measured(sound, name, os.path.join(SOUNDS, name + ".alaw"))
+            if not info:
+                continue
+            finish = min(start + info[0], stop)
+            kind = "spot" if name.startswith("spot-") else "musik" if re.match(r"(hold|song)-|music", name) else "ansage"
+            number = name.rpartition("-")[2]
+            label, text = known.get(name) or [f"Musik {number}" if kind == "musik" else name, ""]
+            heard.append({"start": round(start, 2), "end": round(finish, 2), "kind": kind, "file": name, "label": label,
+                          "text": text, "cut": finish < start + info[0] - 0.3 and not (live and finish >= end),
+                          "levels": info[1][:max(1, math.ceil((finish - start) / STEP))]})
+            start = finish
+
+    menu = False
+    for index, row in enumerate(rows):
+        mine, app = row["channel"] == own, row["app"].lower()
+        if row["type"] == "ANSWER" and mine and answered is None:
+            answered = at(row)
+        elif row["type"] == "HANGUP" and mine:
+            try:
+                extra = json.loads(row["extra"])
+            except ValueError:
+                extra = {}
+            source = extra.get("hangupsource", "")
+            by = "anrufer" if source == own else "telefon" if source.startswith("PJSIP/") else "anlage"
+        elif row["type"] == "BRIDGE_ENTER" and mine:
+            talks.append([at(row), end])
+        elif row["type"] == "BRIDGE_EXIT" and mine and talks:
+            talks[-1][1] = at(row)
+        if row["type"] != "APP_START" or not mine:
+            continue
+        if app == "noop":
+            if row["data"].startswith("TASTE "):
+                keys.append({"at": at(row), "key": row["data"][6:]})
+            continue
+        stop = next((at(r) for r in rows[index + 1:] if r["type"] == "APP_END" and r["channel"] == own and r["app"] == row["app"]), end)
+        # Falsche Tasten, und alle Tasten aus der Zeit vor TASTE: daran, wo der Dialplan weitermacht
+        if menu and (row["exten"] == "i" or row["context"] == "hotline" and row["exten"] in ("1", "2")):
+            keys.append({"at": at(row), "key": row["exten"] if row["exten"] != "i" else "?"})
+        if app in ("playback", "background"):
+            add(row["data"].split(",")[0].split("&"), at(row), stop)
+            menu = app == "background"
+        elif app == "mixmonitor":
+            record = {"start": at(row), "file": os.path.basename(row["data"].split(",")[0])}
+        elif app == "record":
+            record = {"start": at(row), "file": os.path.basename(row["data"].split(",")[0]), "voicemail": True}
+        elif app == "dial":
+            picked = next((at(r) for r in rows[index + 1:] if r["type"] == "ANSWER" and r["app"] == "AppDial"), None)
+            until = picked if picked is not None and picked <= stop else stop
+            rings.append([at(row), until])
+            music = re.search(r"m\(([\w-]+)\)", row["data"])
+            entries = playlist(music[1]) if music else []
+            while entries and until - at(row) > 0.05:
+                before = len(heard)
+                add(entries, at(row) if not heard or heard[-1]["end"] < at(row) else heard[-1]["end"], until)
+                if len(heard) == before or heard[-1]["end"] >= until - 0.05:
+                    break
+    if record:
+        # Auf der Voicemail ist nur der Anrufer zu hoeren, dort gibt es keine eigene Datei fuer die Stimme
+        path = os.path.join(RECORDINGS, "" if record.get("voicemail") else "stimme", record["file"])
+        record["voice"] = measured(voice, path, path)
+        record["exists"] = not live and any(r["file"] == record["file"] for r in recordings())
+    return {"call": call, "flow": {"zero": zero, "end": end, "answered": answered, "step": STEP, "heard": heard, "keys": keys,
+                                   "rings": rings, "talks": talks, "record": record, "hangup": by}}
+
+
+def live_calls():
+    """Laufende Anrufe, aeltester zuerst."""
+    out = []
+    for call_id in sorted(MONITOR.active_ids()):
+        rows = events(call_id)
+        if rows and not any(r["type"] == "HANGUP" and r["channel"] == rows[0]["channel"] for r in rows):
+            call = running_call(call_id, rows)
+            out.append({k: call[k] for k in ("id", "start", "number", "path")})
+    return out
+
+
+def live_recording(call_id):
+    """Pfad der gerade wachsenden Aufnahme oder None."""
+    if call_id not in MONITOR.active_ids():
+        return None
+    row = next((r for r in events(call_id) if r["type"] == "APP_START" and r["app"] in ("MixMonitor", "Record")), None)
+    path = os.path.join(RECORDINGS, os.path.basename(row["data"].split(",")[0])) if row else ""
+    return path if os.path.isfile(path) else None
+
+
+# ---- Ueberwachung ----
+
+class Monitor(threading.Thread):
+    """Fragt Asterisk regelmaessig ab und merkt sich den Verlauf bis zum Neustart."""
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.lock, self.samples, self.changes, self.value, self.until = threading.Lock(), [], [], None, 0.0
+        self.started = int(time.time())
+        self.ids, self.ids_until = frozenset(), 0.0
+
+    @staticmethod
+    def ask(what, **more):
+        try:
+            return agent(ask=what, **more)
+        except (OSError, ValueError):
+            return ""
+
+    def active_ids(self):
+        """Kennungen der Anrufer-Kanaele, die gerade bestehen."""
+        with self.lock:
+            if time.monotonic() > self.ids_until:
+                lines = [line.split("!") for line in self.ask("channels").splitlines()]
+                self.ids = frozenset(p[-1] for p in lines if len(p) > 6 and p[5] != "AppDial" and re.fullmatch(r"[\w.-]+", p[-1]))
+                self.ids_until = time.monotonic() + 1
+            return self.ids
+
+    def run(self):
+        while True:
+            self.current(max_age=0)
+            time.sleep(SAMPLE_SECONDS)
+
+    def current(self, max_age=8):
+        with self.lock:
+            if self.value and time.monotonic() - self.until < max_age:
+                return self.value
+            registration = self.ask("registrations")
+            running = bool(registration)
+            contacts = self.ask("contacts") if running else ""
+            channels = self.ask("channels") if running else ""
+            lines = []
+            for found in re.finditer(r"(?m)^\s*fritzbox(\d?)/\S+\s+\S+\s+(\w+)(?:\s*\(exp\.\s*(\d+)s\))?", registration):
+                lines.append({"line": int(found[1] or 1), "registered": found[2] == "Registered", "expires": int(found[3]) if found[3] else None})
+            lines.sort(key=lambda entry: entry["line"])
+            ping = re.search(r"fritzbox_monitor_aor/\S+\s+\S+\s+(Avail|Unavail|Unknown|NonQual)\s+(\S+)", contacts)
+            rtt = ping and ping[1] == "Avail" and re.fullmatch(r"[\d.]+", ping[2])
+            self.value = {
+                "running": running,
+                "registered": bool(lines) and all(entry["registered"] for entry in lines),
+                "lines": lines,
+                "reachable": {"Avail": True, "Unavail": False}.get(ping[1]) if ping else None,
+                "rtt": round(float(ping[2]), 1) if rtt else None,
+                # AppDial ist das angerufene Telefon, nicht der Anrufer
+                "active": sum(1 for line in channels.splitlines() if line.count("!") > 6 and line.split("!")[5] != "AppDial"),
+            }
+            self.until = time.monotonic()
+            self.note()
+            return self.value
+
+    def note(self):
+        now, v = int(time.time()), self.value
+        condition = "stopped" if not v["running"] else "unregistered" if not v["registered"] else "unreachable" if v["reachable"] is False else "ok"
+        if not self.changes or self.changes[-1]["state"] != condition:
+            self.changes = [*self.changes[-49:], {"time": now, "state": condition}]
+        if not self.samples or now - self.samples[-1][0] >= SAMPLE_SECONDS - 5:
+            self.samples = [*self.samples[-(SAMPLES - 1):], [now, condition, v["rtt"]]]
+
+    def details(self):
+        value = self.current(max_age=4)
+        endpoint = self.ask("endpoint") if value["running"] else ""
+        stats = self.ask("channelstats") if value["running"] else ""
+        version = self.ask("version") if value["running"] else ""
+        uptime = self.ask("uptime") if value["running"] else ""
+        find = lambda pattern, text: (re.search(pattern, text) or ["", ""])[1]
+        channels = []
+        for line in stats.splitlines():
+            m = re.search(r"(\d\d:\d\d:\d\d)\s+(\w+)\s+(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s*$", line)
+            if m:
+                channels.append({"up": m[1], "codec": m[2], "received": int(m[3]), "lost": int(m[4]), "jitter": round(float(m[6]) * 1000, 1),
+                                 "sent": int(m[7]), "lostOut": int(m[8])})
+        with self.lock:
+            samples, changes = list(self.samples), list(reversed(self.changes))
+        return {**value, "server": find(r"Contact:\s+fritzbox_aor/sip:(\S+)", endpoint), "user": find(r"OutAuth:\s+\S+/(\S+)", endpoint),
+                "codecs": [c for c in find(r"\n allow\s+: \(([^)]*)\)", endpoint).split("|") if c],
+                "transport": find(r"Transport:\s+transport-udp\s+(\w+)", endpoint).upper(), "version": find(r"Asterisk (\d[\d.]*)", version),
+                "uptime": int(find(r"System uptime: (\d+)", uptime) or 0), "channels": channels, "samples": samples,
+                "changes": changes, "since": self.started, "every": SAMPLE_SECONDS, "security": {"sessions": SESSIONS.count(), "audit": audit_log()}}
+
+
+MONITOR = Monitor()
+
+
+def known_passwords():
+    """Kennzeichen der hinterlegten Kennwoerter, None wenn der Helfer nicht antwortet."""
+    try:
+        return agent(ask="passwords")
+    except (OSError, ValueError):
+        return None
+
+
+def config_state():
+    """Alles fuer die Seite Einrichtung."""
+    current, draft, known = anlage.active(), anlage.draft(), texts()
+    label = lambda name: known[name][0] if name in known else "Ohne Namen, Teil 1" if ansagen.kind(name) == "musik" else name
+    view = lambda entry: entry and {**entry, "about": anlage.describe(entry["config"], label)}
+    return {"active": view(current), "draft": view(draft), "problems": anlage.problems(draft["config"], known_passwords()) if draft else [],
+            "sounds": [{k: s[k] for k in ("name", "label", "kind", "notice")} for s in sound_list() if s["kind"] in ("ansage", "spot", "musik")],
+            "mail": post.view(),
+            "versions": [{k: v[k] for k in ("version", "time", "user", "note")} for v in anlage.versions()]}
+
+
+CONFIG_ANSWERS = {
+    "changed": "Der Entwurf wurde inzwischen geändert. Bitte die Seite neu laden und noch einmal ansehen.",
+    "busy": "Gerade läuft ein Anruf. Bitte danach veröffentlichen.",
+    "down": "Asterisk antwortet nicht, deshalb wurde nichts geändert.",
+}
+
+
+class NotApplied(UserError):
+    """Asterisk hat die Einrichtung abgelehnt."""
+
+
+def change_config(action, form, account, confirm):
+    """Liefert, was ins Protokoll kommt. confirm prueft den TOTP-Code, erst wenn sonst nichts dagegen spricht."""
+    stamp, note = str(form.get("stamp") or ""), clean_name(str(form.get("note") or ""))
+    request = {"config": action, "stamp": stamp, "user": account.name}
+    if action == "restore":
+        number = form.get("version")
+        old = anlage.read("versionen", f"{number}.json") if type(number) is int else None
+        if not old:
+            raise UserError("Diese Version gibt es nicht mehr.")
+        request.update(config="draft", value=old["config"], note=f"Zurück auf Version {number}")
+    elif action == "draft":
+        value, new = anlage.upgrade(form.get("value")), form.get("passwords") or {}
+        bad = anlage.check(value)
+        if bad:
+            raise UserError(" ".join(bad[:3]))
+        if not isinstance(new, dict) or not all(map(anlage.password_ok, new.values())):
+            raise UserError("Das Kennwort darf höchstens 128 Zeichen haben, keinen umgekehrten Schrägstrich und am Rand keine Leerzeichen.")
+        request.update(value=value, note=note, passwords=new)
+    elif action == "publish":
+        draft = anlage.draft()
+        bad = anlage.problems(draft["config"], known_passwords()) if draft else []
+        if bad:
+            raise UserError(" ".join(bad[:3]))
+        if MONITOR.active_ids():
+            raise UserError(CONFIG_ANSWERS["busy"])
+        confirm()
+    answer = agent(wait=50, **request)
+    if answer["state"] == "failed":
+        names = ", ".join(answer.get("missing") or [])
+        raise NotApplied((f"Die Fritzbox hat die Anmeldung nicht angenommen: {names}. Bitte Adresse, Benutzername und Kennwort prüfen. " if names else
+                          "Asterisk hat die neue Einrichtung nicht übernommen. ") + ("Die vorige läuft weiter." if answer.get("restored") else "Auch die vorige ließ sich nicht wiederherstellen, bitte ins Container-Log sehen."))
+    if answer["state"] != "ok":
+        raise UserError(CONFIG_ANSWERS[answer["state"]])
+    return {"version": str(answer.get("version") or form.get("version") or "")}
+
+
+def blocks(steps):
+    """Alle Bausteine eines Ablaufs, auch verschachtelte."""
+    for step in steps:
+        yield step["type"]
+        for inner in (step.get("steps", []), *step.get("keys", {}).values()):
+            yield from blocks(inner)
+
+
+def flow_facts(config):
+    """Was die Oberflaeche ueber die Ablaeufe wissen muss, auch ohne das Recht an der Einrichtung."""
+    flows = {}
+    for flow in config["flows"]:
+        kinds = set(blocks(flow["steps"]))
+        flows[flow["id"]] = {"name": flow["name"], "ring": "ring" in kinds, "voicemail": "voicemail" in kinds}
+    return {"flows": flows, "ways": {key: flows[choice[""]]["name"] for key, choice in config["routes"]["default"].items()}}
+
+
+def state(account):
+    data, may, current = load(), account.rights, anlage.active()
+    return {
+        "me": {"name": account.name, "rights": sorted(may)},
+        "lists": {k: [{"number": n, "name": v} for n, v in data[k].items()] for k in LISTS},
+        "calls": calls() if "calls" in may else [],
+        "status": MONITOR.current(),
+        "recordings": recordings()[:MAX_ROWS] if "recordings" in may else [],
+        "lines": {line["id"]: line["name"] for line in current["config"]["lines"] if line["name"]} if current else {},
+        **(flow_facts(current["config"]) if current else {"flows": {}, "ways": {}}),
+    }
+
+
+class Sessions:
+    """Anmeldungen im Speicher: Abmelden und Neustart machen sie ungueltig."""
+    def __init__(self):
+        self.lock, self.active, self.failed, self.pending, self.account = threading.Lock(), {}, {}, {}, {}
+
+    def create(self, name):
+        token, now = secrets.token_urlsafe(32), time.time()
+        with self.lock:
+            alive = sorted(((k, v) for k, v in self.active.items() if self.fresh(v, now)), key=lambda e: e[1][1])
+            self.active = dict(alive[-(MAX_SESSIONS - 1):])
+            self.active[self.key(token)] = [now, now, name]
+        return token
+
+    @staticmethod
+    def key(token):
+        return hashlib.sha256(token.encode()).digest()
+
+    @staticmethod
+    def fresh(session, now):
+        return now - session[0] < SESSION_SECONDS and now - session[1] < IDLE_SECONDS
+
+    def valid(self, token, touch=True):
+        """Benutzername der Sitzung oder None."""
+        now = time.time()
+        with self.lock:
+            session = self.active.get(self.key(token)) if token else None
+            if not session or not self.fresh(session, now):
+                return None
+            if touch:
+                session[1] = now
+            return session[2]
+
+    def await_code(self, name):
+        """Passwort stimmt: Kennung fuer den zweiten Schritt, noch keine Anmeldung."""
+        token, now = secrets.token_urlsafe(32), time.time()
+        with self.lock:
+            alive = [(k, v) for k, v in self.pending.items() if v[0] > now]
+            self.pending = dict(alive[-(MAX_SESSIONS - 1):])
+            self.pending[self.key(token)] = [now + CODE_SECONDS, CODE_TRIES, name]
+        return token
+
+    def awaits_code(self, token, attempt=False):
+        """Benutzername, dessen Passwort schon stimmte, oder None."""
+        with self.lock:
+            entry = self.pending.get(self.key(token)) if token else None
+            if not entry or entry[0] < time.time() or entry[1] <= 0:
+                return None
+            entry[1] -= attempt
+            return entry[2]
+
+    def drop_pending(self, token):
+        with self.lock:
+            self.pending.pop(self.key(token), None)
+
+    def drop(self, token):
+        with self.lock:
+            self.active.pop(self.key(token), None)
+
+    def drop_user(self, name):
+        with self.lock:
+            self.active = {k: v for k, v in self.active.items() if v[2] != name}
+            self.pending = {k: v for k, v in self.pending.items() if v[2] != name}
+
+    def drop_all(self):
+        with self.lock:
+            self.active.clear()
+
+    @staticmethod
+    def group(client):
+        """IPv6: Ein Anschluss hat ein ganzes /64, deshalb zaehlt das Netz."""
+        try:
+            address = ipaddress.ip_address(client)
+        except ValueError:
+            return client
+        return str(ipaddress.ip_network(f"{address}/64", strict=False)) if address.version == 6 else str(address)
+
+    def wait(self, client, name=""):
+        """Sekunden, bis der naechste Versuch erlaubt ist."""
+        with self.lock:
+            count, since = self.failed.get(self.group(client), (0, 0))
+            total, last = self.account.get(name, (0, 0.0))
+        until = 0.0
+        if count >= LOCK_AFTER:
+            until = since + min(LOCK_SECONDS * 2 ** min(count - LOCK_AFTER, 10), LOCK_MAX)
+        if total >= ACCOUNT_AFTER:
+            until = max(until, last + min(ACCOUNT_SECONDS * 2 ** min((total - ACCOUNT_AFTER) // 10, 10), ACCOUNT_MAX))
+        return max(0, math.ceil(until - time.time()))
+
+    def record(self, client, success, name=""):
+        """name: das Konto, dem der Versuch galt, leer fuer alle unbekannten Namen zusammen."""
+        now, group = time.time(), self.group(client)
+        with self.lock:
+            if success:
+                self.failed.pop(group, None)
+                self.account.pop(name, None)
+            else:
+                self.account[name] = (self.account.get(name, (0, 0.0))[0] + 1, now)
+                if len(self.failed) > 5000:
+                    self.failed = {k: v for k, v in self.failed.items() if now - v[1] < LOCK_MAX}
+                count, since = self.failed.get(group, (0, 0))
+                self.failed[group] = ((count if now - since < 86400 else 0) + 1, now)
+
+    def count(self):
+        now = time.time()
+        with self.lock:
+            return sum(1 for v in self.active.values() if self.fresh(v, now))
+
+
+class Password:
+    """scrypt nach OWASP: N=2^14, r=8, p=5. Format ohne "$", damit die .env es vertraegt."""
+    COST, BLOCK, PARALLEL = 2 ** 14, 8, 5
+
+    def __init__(self, stored):
+        m = re.fullmatch(r"scrypt:(\d+):(\d+):(\d+):([\w-]+):([\w-]+)", stored)
+        self.parts = (int(m[1]), int(m[2]), int(m[3]), self.decode(m[4]), self.decode(m[5])) if m else None
+        self.turn = threading.Semaphore(2)  # je Pruefung 16 MB und spuerbar Rechenzeit
+
+    @staticmethod
+    def decode(text):
+        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+    @staticmethod
+    def derive(password, cost, block, parallel, salt):
+        return hashlib.scrypt(password.encode(), salt=salt, n=cost, r=block, p=parallel, maxmem=128 * 1024 * 1024, dklen=32)
+
+    @classmethod
+    def create(cls, password):
+        salt = secrets.token_bytes(16)
+        encode = lambda raw: base64.urlsafe_b64encode(raw).decode().rstrip("=")
+        return f"scrypt:{cls.COST}:{cls.BLOCK}:{cls.PARALLEL}:{encode(salt)}:{encode(cls.derive(password, cls.COST, cls.BLOCK, cls.PARALLEL, salt))}"
+
+    def check(self, password):
+        with self.turn:
+            return hmac.compare_digest(self.derive(password, *self.parts[:4]), self.parts[4])
+
+
+class Totp:
+    """Einmalcodes nach RFC 6238, jeder Code gilt nur einmal."""
+    def __init__(self, secret):
+        try:
+            self.key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+        except ValueError:
+            self.key = b""
+        self.used, self.lock = int(time.time()) // 30 - 1, threading.Lock()  # Codes von vor dem Start gelten nicht
+
+    def code(self, step):
+        digest = hmac.new(self.key, struct.pack(">Q", step), hashlib.sha1).digest()
+        offset = digest[-1] & 15
+        return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000:06d}"
+
+    def step(self, code):
+        """Zeitschritt des Codes oder None."""
+        now, found = int(time.time()) // 30, None
+        for step in (now - 1, now, now + 1):
+            if hmac.compare_digest(self.code(step).encode(), code.encode()):
+                found = step
+        return found
+
+    def use(self, step):
+        with self.lock:
+            if step <= self.used:
+                return False
+            self.used = step
+            return True
+
+
+SESSIONS = Sessions()
+ASSETS = {}
+
+
+def load_assets():
+    for name, ctype in (("app.css", "text/css"), ("app.js", "text/javascript"), ("icon.svg", "image/svg+xml")):
+        with open(os.path.join(STATIC, name), "rb") as f:
+            ASSETS[name] = (f.read(), ctype + "; charset=utf-8")
+    return hashlib.sha256(b"".join(a[0] for a in ASSETS.values())).hexdigest()[:12]
+
+
+VERSION = load_assets()
+
+
+class Account:
+    """Ein Benutzer: der aus der .env oder ein eingeladener, siehe benutzer.py."""
+    def __init__(self, name, password, totp, role):
+        self.name, self.first, self.second, self.rights = name, Password(password), Totp(totp), ROLES[role]
+
+    def may(self, right):
+        return right is None or right in self.rights
+
+
+class Accounts(dict):
+    """Fest: der Benutzer aus der .env. Dazu die eingeladenen, neu gelesen sobald sich die Datei aendert."""
+    def __init__(self, fixed):
+        super().__init__(fixed)
+        self.lock, self.seen, self.others = threading.Lock(), None, {}
+
+    def get(self, name, default=None):
+        found = super().get(name)
+        if found or not READY or name is None:
+            return found or default
+        try:
+            stamp = os.stat(anlage.path(benutzer.FILE)).st_mtime_ns
+        except OSError:
+            stamp = None
+        with self.lock:
+            if stamp != self.seen:
+                # Unveraenderte behalten ihr Objekt, es merkt sich verbrauchte TOTP-Codes
+                before, self.others, self.seen = self.others, {}, stamp
+                for key, entry in benutzer.load().items() if stamp else ():
+                    if entry["password"]:
+                        mark = (entry["password"], entry["totp"], entry["role"])
+                        self.others[key] = before[key] if key in before and before[key][0] == mark else (mark, Account(key, *mark))
+            return self.others[name][1] if name in self.others else default
+
+    def __contains__(self, name):
+        return self.get(name) is not None
+
+
+OWNER = Account(USER, PASSWORD_HASH, TOTP, "verwalter")
+READY = bool(USER and OWNER.first.parts and len(OWNER.second.key) >= 16)
+ACCOUNTS = Accounts({OWNER.name: OWNER} if READY else {})
+
+
+def document(title, body, script=False):
+    tag = f'<script src="/static/app.js?v={VERSION}" defer></script>' if script else ""
+    return f"""<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark"><title>{title}</title><link rel="icon" href="/static/icon.svg?v={VERSION}">
+<link rel="stylesheet" href="/static/app.css?v={VERSION}">{tag}</head>{body}</html>"""
+
+
+def login_page(error="", user="", code=False):
+    if not READY:
+        error = "Es ist noch kein Zugang eingerichtet. Was fehlt, steht im Container-Log."
+    e = lambda v: html.escape(v, quote=True)
+    note = f'<p class="login-error" role="alert">{e(error)}</p>' if error else ""
+    focus_user, focus_password = ("", " autofocus") if user else (" autofocus", "")
+    if code:
+        fields = """<label>TOTP-Code<input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required autofocus></label>
+<button class="primary">Bestätigen</button><a href="/login?neu">Zurück zur Anmeldung</a>"""
+    else:
+        fields = f"""<label>Benutzername<input name="user" autocomplete="username" autocapitalize="none" spellcheck="false" required value="{e(user)}"{focus_user}></label>
+<label>Passwort<input name="password" type="password" autocomplete="current-password" required{focus_password}></label>
+<button class="primary">Anmelden</button>"""
+    return document("Anmelden · Kerberos", f"""<body class="login"><main>
+<img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72"><h1>Kerberos</h1>{note}
+<form method="post" action="/login">{fields}</form></main></body>""")
+
+
+def invite_page(token, name="", secret="", error="", status=""):
+    e = lambda v: html.escape(v, quote=True)
+    note = f'<p class="login-error" role="alert">{e(error)}</p>' if error else ""
+    if not name:
+        return document("Einladung · Kerberos", f"""<body class="login"><main><img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72">
+<h1>{"Zugang eingerichtet" if status else "Einladung ungültig"}</h1><p>{e(status) or "Sie ist abgelaufen oder wurde schon benutzt. Bitte lass dir eine neue schicken."}</p>
+<p><a href="/login">Zur Anmeldung</a></p></main></body>""")
+    link = f"otpauth://totp/Kerberos:{quote(name)}?secret={secret}&issuer=Kerberos"
+    shown = " ".join(secret[i:i + 4] for i in range(0, len(secret), 4))
+    return document("Einladung · Kerberos", f"""<body class="login invite"><main><img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72">
+<h1>Willkommen, {e(name)}</h1>{note}<form method="post" action="/invite/{e(token)}">
+<p>1. Lege ein Passwort mit mindestens {MIN_PASSWORD} Zeichen fest. Gut sind mehrere zufällige Wörter.</p>
+<input type="hidden" name="username" autocomplete="username" value="{e(name)}">
+<label>Passwort<input name="password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" maxlength="200" required autofocus></label>
+<label>Passwort wiederholen<input name="again" type="password" autocomplete="new-password" maxlength="200" required></label>
+<p>2. Füge Kerberos zu deiner Authenticator-App hinzu: am Handy <a href="{e(link)}">hier tippen</a>, sonst diesen Schlüssel von Hand eingeben (zeitbasiert, 6 Stellen):</p>
+<p class="secret">{e(shown)}</p>
+<label>TOTP-Code aus der App<input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{{6,7}}" maxlength="7" required></label>
+<button class="primary">Zugang einrichten</button></form></main></body>""")
+
+
+def user_list():
+    now = time.time()
+    others = [{"name": name, "role": e["role"], "state": "aktiv" if e["password"] else "eingeladen" if e["until"] > now else "abgelaufen", "until": e["until"], "fixed": False}
+              for name, e in sorted(benutzer.load().items(), key=lambda item: item[0].casefold())]
+    return {"users": [{"name": OWNER.name, "role": "verwalter", "state": "aktiv", "until": 0, "fixed": True}, *others], "roles": benutzer.ROLES}
+
+
+def change_user(action, form, account, confirm):
+    """Liefert (Name, Einladung)."""
+    name, role = str(form.get("name") or "").strip(), form.get("role")
+    known = benutzer.load()
+    if action != "remove" and role not in benutzer.ROLES:
+        raise UserError("Bitte eine Rolle wählen.")
+    if name.casefold() == OWNER.name.casefold():
+        raise UserError("Dieser Benutzer steht in der .env und lässt sich hier nicht ändern.")
+    if action == "invite":
+        if not benutzer.name_ok(name):
+            raise UserError("Der Benutzername darf nur aus 2 bis 32 Buchstaben, Ziffern, Punkt, Binde- und Unterstrich bestehen.")
+        if name not in known and (len(known) >= benutzer.MAX_USERS or name.casefold() in map(str.casefold, known)):
+            raise UserError("Diesen Benutzer gibt es schon, oder es sind zu viele.")
+    elif name not in known:
+        raise UserError("Diesen Benutzer gibt es nicht mehr.")
+    if name == account.name:
+        raise UserError("Den eigenen Zugang kann nur ein anderer Verwalter ändern.")
+    confirm()
+    token = secrets.token_urlsafe(32) if action == "invite" else ""
+    if action == "invite":
+        agent(users="invite", name=name, role=role, totp=base64.b32encode(secrets.token_bytes(20)).decode(), token=hashlib.sha256(token.encode()).hexdigest())
+    else:
+        agent(users=action, name=name, **({"role": role} if action == "role" else {}))
+    SESSIONS.drop_user(name)  # neue Rechte gelten sofort, alte enden sofort
+    return name, token
+
+
+def missing_page():
+    return document("Nicht gefunden · Kerberos", f"""<body class="login"><main>
+<img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72"><h1>Diese Seite gibt es nicht</h1>
+<p><a href="/">Zur Übersicht</a></p></main></body>""")
+
+
+def app_page():
+    return document("Kerberos", """<body><div id="app"></div>
+<noscript><p class="empty">Für die Oberfläche muss JavaScript eingeschaltet sein.</p></noscript></body>""", script=True)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "web-ui"
+    sys_version = ""
+    timeout = 15
+
+    def client(self):
+        return self.headers.get("X-Real-IP", "-") if getattr(self, "headers", None) else "-"
+
+    address_string = client
+
+    @staticmethod
+    def cookie(value, age, name="session"):
+        return f"__Host-{name}={value}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict; Secure"
+
+    def log_request(self, code="-", size="-"):
+        if str(code) >= "400":  # die regelmaessigen Abfragen sollen das Log nicht fluten
+            super().log_request(code, size)
+
+    def reply(self, code, body="", ctype="text/html; charset=utf-8", **headers):
+        raw = body if isinstance(body, bytes) else body.encode()
+        self.send_response(code)
+        base = {
+            "Content-Type": ctype,
+            "Content-Length": str(len(raw)),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "same-origin",
+            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                                       "media-src 'self'; connect-src 'self'; form-action 'self'; "
+                                       "base-uri 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'",
+            "Cross-Origin-Opener-Policy": "same-origin",
+            "Cross-Origin-Resource-Policy": "same-origin",
+            "Permissions-Policy": "camera=(), microphone=(self), geolocation=(), payment=(), usb=()",
+            "X-Robots-Tag": "noindex, nofollow, noarchive",
+            "Strict-Transport-Security": "max-age=31536000",
+        }
+        for k, v in {**base, **{k.replace("_", "-"): v for k, v in headers.items()}}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(raw)
+
+    def json(self, code, value):
+        self.reply(code, json.dumps(value, ensure_ascii=False), "application/json; charset=utf-8")
+
+    def audit(self, event, success=True, **more):
+        """Wer hat was wann von wo getan. Nie Passwoerter, Codes oder eingegebene Benutzernamen."""
+        token = self.token()
+        entry = {"event": event, "success": success, "client": self.client(), **more}
+        name = SESSIONS.valid(token, touch=False)
+        if name:
+            entry.update(user=name, session=SESSIONS.key(token).hex()[:12])
+        print("audit " + json.dumps(entry, ensure_ascii=False), file=sys.stderr, flush=True)
+        agent(audit=entry)
+
+    def audit_or_refuse(self, event, **more):
+        """Fuer Zugriffe auf Aufnahmen und Listen: ohne Protokoll kein Zugriff."""
+        try:
+            self.audit(event, **more)
+            return True
+        except OSError as err:
+            print(f"web-ui: Protokoll nicht geschrieben, Zugriff verweigert: {err}", file=sys.stderr, flush=True)
+            self.reply(503, "Gerade nicht möglich, siehe Container-Log")
+            return False
+
+    def try_audit(self, event, success=True, **more):
+        try:
+            self.audit(event, success, **more)
+        except OSError as err:
+            print(f"web-ui: Protokoll nicht geschrieben: {err}", file=sys.stderr, flush=True)
+
+    def signed_in(self):
+        # Das automatische Aktualisieren haelt eine verlassene Sitzung nicht am Leben
+        return ACCOUNTS.get(SESSIONS.valid(self.token(), touch=self.headers.get("X-Background") != "1"))
+
+    def confirm_code(self, account, code):
+        """Frischer TOTP-Code fuer heikle Aenderungen, mit denselben Sperren wie bei der Anmeldung."""
+        client = self.client()
+        if SESSIONS.wait(client, account.name):
+            raise UserError("Zu viele falsche Codes. Bitte später noch einmal.")
+        step = account.second.step(re.sub(r"\s", "", str(code or "")))
+        if step is None:
+            SESSIONS.record(client, False, account.name)
+            self.try_audit("code", False)
+            time.sleep(0.5)
+            raise UserError("Der Code ist falsch oder abgelaufen.")
+        if not account.second.use(step):
+            raise UserError("Dieser Code wurde schon benutzt. Bitte den nächsten abwarten.")
+        SESSIONS.record(client, True, account.name)
+
+    def token(self, name="session"):
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", "")).get(f"__Host-{name}")
+        except CookieError:
+            return ""
+        return cookie.value if cookie else ""
+
+    def listen(self, call_id):
+        """Mithoeren: haengt sich an die wachsende Aufnahme, bis der Anruf endet."""
+        path = live_recording(call_id)
+        if not path:
+            return self.reply(404, "Dieser Anruf wird nicht aufgezeichnet")
+        with open(path, "rb", buffering=0) as f:
+            head = f.read(44) or b""
+            if head[:4] != b"RIFF":
+                return self.reply(404, "Noch kein Ton vorhanden")
+            if not self.audit_or_refuse("live-listen", call=call_id):
+                return
+            rate = int.from_bytes(head[24:28], "little")
+            # Als Server-Sent Events: Diese Art Antwort reichen Cloudflare und nginx sofort
+            # weiter, alles andere sammeln sie erst
+            self.send_response(200)
+            for k, v in (("Content-Type", "text/event-stream"), ("Cache-Control", "no-store, no-transform"),
+                         ("X-Accel-Buffering", "no"), ("X-Content-Type-Options", "nosniff")):
+                self.send_header(k, v)
+            self.end_headers()
+            self.close_connection = True
+            if self.command == "HEAD":
+                return
+            f.seek(max(44, 44 + (os.fstat(f.fileno()).st_size - 44) // 2 * 2))
+            quiet, rest, checked = time.monotonic(), b"", 0.0
+            try:
+                self.wfile.write(f"event: rate\ndata: {rate}\n\n".encode())
+                while time.monotonic() - quiet < 5:
+                    if time.monotonic() - checked > 1:
+                        if not SESSIONS.valid(self.token(), touch=False):
+                            break
+                        checked = time.monotonic()
+                    data = rest + (f.read(8192) or b"")
+                    whole = len(data) // 2 * 2  # 16 Bit je Wert
+                    data, rest = data[:whole], data[whole:]
+                    if data:
+                        self.wfile.write(b"data: " + base64.b64encode(data) + b"\n\n")
+                        quiet = time.monotonic()
+                    else:
+                        time.sleep(0.04)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                pass
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        path, _, query = self.path.partition("?")
+        if path == "/health":
+            return self.reply(200, "ok", "text/plain")
+        if path.startswith("/static/"):
+            asset = ASSETS.get(path[len("/static/"):])
+            if not asset:
+                return self.reply(404, "Nicht gefunden")
+            return self.reply(200, *asset, Cache_Control="public, max-age=31536000, immutable")
+        if path.startswith("/invite/"):
+            token = path[len("/invite/"):]
+            name = benutzer.invited(hashlib.sha256(token.encode()).hexdigest())
+            return self.reply(200 if name else 404, invite_page(token, name, benutzer.load()[name]["totp"]) if name else invite_page(token))
+        signed_in = self.signed_in()
+        if path == "/login":
+            if signed_in:
+                return self.reply(302, Location="/")
+            if query == "neu":
+                SESSIONS.drop_pending(self.token("login"))
+                return self.reply(302, Location="/login", Set_Cookie=self.cookie("", 0, "login"))
+            return self.reply(200, login_page(code=bool(SESSIONS.awaits_code(self.token("login")))))
+        if not signed_in:
+            if path.startswith("/api/") or path.startswith("/recordings/file/"):
+                return self.json(401, {"error": "Bitte neu anmelden"})
+            return self.reply(302, Location="/login")
+        # Die Seiten selbst sind leer, geschuetzt sind die Daten. Ohne Eintrag gilt eine Adresse als verboten.
+        if path.startswith("/api/") or path in ("/lists/listen.conf",) or path.startswith("/recordings/file/"):
+            right = next((r for start, r in GET_RIGHTS if path == start or start.endswith("/") and path.startswith(start)), "")
+            if not signed_in.may(right):
+                return self.json(403, {"error": "Dafür fehlt dir die Berechtigung."}) if right else self.json(404, {"error": "Nicht gefunden"})
+        if path in ("/", "/calls/", "/lists/", "/admin/", "/live/", "/recordings/", "/setup/", "/sounds/") or re.fullmatch(r"/calls/[\w.-]+", path):
+            self.reply(200, app_page())
+        elif path in ("/calls", "/lists", "/recordings", "/admin", "/live", "/setup", "/sounds"):
+            self.reply(302, Location=path + "/")
+        elif path == "/api/state":
+            self.json(200, state(signed_in))
+        elif path == "/api/config":
+            self.json(200, config_state())
+        elif path == "/api/users":
+            self.json(200, user_list())
+        elif path == "/api/sounds":
+            self.json(200, {"sounds": sound_list()})
+        elif path.startswith("/api/sounds/file/"):
+            name = path[len("/api/sounds/file/"):]
+            self.reply(200, sound_wav(name), "audio/wav") if name in anlage.available() else self.json(404, {"error": "Nicht gefunden"})
+        elif path == "/api/config/export":
+            current = anlage.active()
+            if not current:
+                return self.json(404, {"error": "Es gibt noch keine Einrichtung."})
+            if self.audit_or_refuse("config-export", version=str(current["version"])):
+                self.reply(200, anlage.dump(current["config"]), "application/json; charset=utf-8",
+                           Content_Disposition=f'attachment; filename="kerberos-version-{current["version"]}.json"')
+        elif path == "/api/admin":
+            self.json(200, MONITOR.details())
+        elif path == "/api/live":
+            running = live_calls()
+            wanted = parse_qs(query).get("id", [""])[0]
+            chosen = wanted or (running[0]["id"] if running else "")
+            self.json(200, {"calls": running, "detail": call_detail(chosen) if chosen else None})
+        elif path.startswith("/api/live/audio/"):
+            self.listen(path[len("/api/live/audio/"):])
+        elif path.startswith("/api/calls/"):
+            detail = call_detail(path[len("/api/calls/"):])
+            self.json(200, detail) if detail else self.json(404, {"error": "Diesen Anruf gibt es nicht mehr."})
+        elif path == "/lists/listen.conf":
+            if not self.audit_or_refuse("lists-export"):
+                return
+            self.reply(200, render(load()), "text/plain; charset=utf-8",
+                       Content_Disposition='attachment; filename="listen.conf"')
+        elif path.startswith("/recordings/file/"):
+            name = unquote(path[len("/recordings/file/"):])
+            if not any(r["file"] == name for r in recordings()):
+                return self.reply(404, "Nicht gefunden")
+            # Nicht jedes Vorspulen einzeln
+            if self.headers.get("Range", "bytes=0-").startswith("bytes=0-") and not self.audit_or_refuse("recording-open", file=name):
+                return
+            # nginx liefert die Datei aus, damit Vorspulen funktioniert
+            self.reply(200, ctype="audio/wav", X_Accel_Redirect="/_files/" + quote(name))
+        else:
+            self.reply(404, missing_page())
+
+    def do_POST(self):
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            length = -1
+        # Grosses nur von Angemeldeten, die das Recht dazu haben
+        sender = self.signed_in() if self.path in BIG_BODIES else None
+        if not 0 <= length <= (BIG_BODIES[self.path] if sender and sender.may(POST_RIGHTS[self.path]) else MAX_BODY):
+            self.close_connection = True
+            return self.reply(413, "Anfrage ungültig")
+        body = self.rfile.read(length).decode("utf-8", "replace")
+        if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+            return self.reply(403, "Anfrage von einer fremden Seite")
+        origin = self.headers.get("Origin")
+        if origin is not None and urlsplit(origin).netloc != self.headers.get("Host"):
+            return self.reply(403, "Anfrage von einer fremden Seite")
+        if self.path == "/login":
+            return self.login(parse_qs(body))
+        if self.path.startswith("/invite/"):
+            return self.join(self.path[len("/invite/"):], parse_qs(body))
+        account = self.signed_in()
+        if not account:
+            return self.json(401, {"error": "Bitte neu anmelden"})
+        # Eigene Kopfzeile: fremde Seiten koennen sie nicht mitschicken
+        if self.headers.get("X-Requested-With") != "web-ui":
+            return self.json(403, {"error": "Anfrage abgelehnt"})
+        if self.path not in POST_RIGHTS:
+            return self.json(404, {"error": "Nicht gefunden"})
+        if not account.may(POST_RIGHTS[self.path]):
+            return self.json(403, {"error": "Dafür fehlt dir die Berechtigung."})
+        try:
+            form = json.loads(body or "{}")
+            if not isinstance(form, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            return self.json(400, {"error": "Anfrage ungültig"})
+        try:
+            if self.path in ("/api/logout", "/api/logout-all"):
+                everywhere = self.path == "/api/logout-all"
+                self.try_audit("logout-all" if everywhere else "logout")
+                SESSIONS.drop_all() if everywhere else SESSIONS.drop(self.token())
+                return self.reply(200, "{}", "application/json", Set_Cookie=self.cookie("", 0), Clear_Site_Data='"cache", "storage"')
+            if self.path == "/api/lists":
+                before = load()
+                change_list(form)
+                self.audit("list-change", **list_difference(before, load()))
+            elif self.path == "/api/recordings/delete":
+                name = form.get("file")
+                if not any(r["file"] == name for r in recordings()):
+                    raise UserError("Die Aufnahme gibt es nicht mehr.")
+                self.audit("recording-delete", file=name)  # erst protokollieren, dann loeschen
+                agent(delete=name)
+            elif self.path.startswith("/api/sounds/"):
+                action = self.path.rpartition("/")[2]
+                name = change_sound(action, form, account)
+                self.try_audit(f"sound-{action}", file=name)
+                return self.json(200, {"sounds": sound_list(), "name": name})
+            elif self.path.startswith("/api/users/"):
+                action = self.path.rpartition("/")[2]
+                name, token = change_user(action, form, account, lambda: self.confirm_code(account, form.get("code")))
+                self.try_audit(f"user-{action}", target=name)
+                return self.json(200, {**user_list(), "token": token})
+            elif self.path == "/api/mail/save":
+                value = {**post.EMPTY, **{k: v for k, v in (form.get("value") or {}).items() if k in post.EMPTY}} if isinstance(form.get("value") or {}, dict) else {}
+                host = self.headers.get("Host", "")
+                value["link"] = f"https://{host}" if re.fullmatch(r"[A-Za-z0-9.-]+(:\d+)?", host) else ""
+                bad = post.check(value)
+                if bad:
+                    raise UserError(" ".join(bad))
+                secret = str(form.get("password") or "")
+                if value["on"] and not secret and (not post.has_password() or value["host"] != post.settings()["host"]):
+                    raise UserError("Bitte das Kennwort des Postfachs eintragen.")
+                self.confirm_code(account, form.get("code"))
+                agent(wait=60, mail="save", value=value, password=secret)
+                self.try_audit("mail-save")
+                return self.json(200, config_state())
+            elif self.path == "/api/mail/test":
+                error = agent(wait=60, mail="test")
+                self.try_audit("mail-test", not error)
+                if error:
+                    raise UserError(error)
+                return self.json(200, config_state())
+            elif self.path == "/api/config/check":
+                value = anlage.upgrade(form.get("value"))
+                return self.json(200, {"problems": anlage.check(value) or anlage.problems(value)})
+            else:
+                action = self.path.rpartition("/")[2]
+                try:
+                    more = change_config(action, form, account, lambda: self.confirm_code(account, form.get("code")))
+                except NotApplied:
+                    self.try_audit("config-publish", False)
+                    raise
+                self.try_audit("config-draft" if action == "restore" else f"config-{action}", **more)
+                return self.json(200, config_state())
+        except UserError as err:
+            return self.json(400, {"error": str(err)})
+        except OSError as err:
+            print(f"web-ui: Speichern fehlgeschlagen: {err}", file=sys.stderr, flush=True)
+            return self.json(500, {"error": "Speichern fehlgeschlagen, siehe Container-Log."})
+        self.json(200, state(account))
+
+    def join(self, token, form):
+        """Eingeladener Benutzer legt Passwort und zweiten Faktor fest."""
+        password, again, code = (form.get(k, [""])[0] for k in ("password", "again", "code"))
+        token_hash, client = hashlib.sha256(token.encode()).hexdigest(), self.client()
+        name = benutzer.invited(token_hash)
+        if not name:
+            return self.reply(404, invite_page(token))
+        secret = benutzer.load()[name]["totp"]
+        if SESSIONS.wait(client):
+            return self.reply(429, invite_page(token, name, secret, "Zu viele Versuche. Bitte eine Minute warten."))
+        error = password_problem(password) or ("Die Passwörter sind verschieden." if password != again else "")
+        if not error and Totp(secret).step(re.sub(r"\s", "", code)) is None:
+            SESSIONS.record(client, False)
+            error = "Der TOTP-Code stimmt nicht. Ist der Schlüssel in der App eingetragen und die Uhr des Handys richtig?"
+        if error:
+            return self.reply(400, invite_page(token, name, secret, error))
+        try:
+            agent(users="join", token=token_hash, password=Password.create(password))
+        except OSError as err:
+            print(f"web-ui: Einladung nicht angenommen: {err}", file=sys.stderr, flush=True)
+            return self.reply(500, invite_page(token, name, secret, "Speichern fehlgeschlagen, bitte noch einmal versuchen."))
+        self.try_audit("user-join", target=name)
+        self.reply(200, invite_page(token, status="Du kannst dich jetzt anmelden. Nimm dafür den nächsten Code aus der App."))
+
+    def login(self, form):
+        user, password, code = (form.get(k, [""])[0] for k in ("user", "password", "code"))
+        second = "code" in form
+        client = self.client()
+        if not READY:
+            return self.reply(503, login_page())
+        target = (SESSIONS.awaits_code(self.token("login")) or "") if second else user if user in ACCOUNTS else ""
+        wait = SESSIONS.wait(client, target)
+        if wait:
+            self.try_audit("login-locked", False)
+            return self.reply(429, login_page(f"Zu viele Versuche. Bitte {math.ceil(wait / 60)} Minuten warten." if wait > 60 else "Zu viele Versuche. Bitte eine Minute warten.", user, second), Retry_After=str(wait))
+        if second:
+            return self.confirm(client, re.sub(r"\s", "", code))
+        # Immer beides pruefen, damit die Antwortzeit nicht verraet, was falsch war
+        account = ACCOUNTS.get(user)
+        right = (account or OWNER).first.check(password)
+        if not account or not right:
+            SESSIONS.record(client, False, target)
+            self.try_audit("login-password", False)
+            time.sleep(0.5)
+            return self.reply(401, login_page("Die Anmeldedaten sind falsch.", user))
+        # Fehlversuche bleiben gezaehlt, erst der richtige Code setzt sie zurueck
+        self.try_audit("login-password")
+        self.reply(303, Location="/login", Set_Cookie=self.cookie(SESSIONS.await_code(user), CODE_SECONDS, "login"))
+
+    def confirm(self, client, code):
+        """Zweiter Schritt: TOTP-Code, nur kurz nach dem richtigen Passwort."""
+        token = self.token("login")
+        account = ACCOUNTS.get(SESSIONS.awaits_code(token, attempt=True))
+        if not account:
+            return self.reply(401, login_page("Bitte noch einmal von vorn anmelden."), Set_Cookie=self.cookie("", 0, "login"))
+        step = account.second.step(code)
+        if step is None or not account.second.use(step):
+            SESSIONS.record(client, False, account.name)
+            self.try_audit("login-totp", False, target=account.name)
+            time.sleep(0.5)
+            again = bool(SESSIONS.awaits_code(token))
+            return self.reply(401, login_page("Der Code ist falsch oder abgelaufen." if again else "Zu viele falsche Codes. Bitte noch einmal von vorn anmelden.", code=again))
+        SESSIONS.drop_pending(token)
+        SESSIONS.drop(self.token())  # eine alte Sitzung dieses Browsers endet hier
+        SESSIONS.record(client, True, account.name)
+        self.try_audit("login", target=account.name, agent=self.headers.get("User-Agent", "")[:150])
+        self.reply(303, Location="/", Set_Cookie=self.cookie(SESSIONS.create(account.name), SESSION_SECONDS))
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 64
+
+    def handle_error(self, request, client_address):
+        # Browser hat die Verbindung vorzeitig geschlossen: harmlos
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            super().handle_error(request, client_address)
+
+
+def setup_totp():
+    """python3 server.py totp: neues Geheimnis fuer eine Authenticator-App."""
+    secret = base64.b32encode(secrets.token_bytes(20)).decode()
+    print(f"In die .env eintragen:\nWEB_TOTP_SECRET={secret}\n\nIn der Authenticator-App von Hand eingeben (zeitbasiert, 6 Stellen):\n{secret}\n\n"
+          f"Oder als Link:\notpauth://totp/Kerberos?secret={secret}&issuer=Kerberos")
+
+
+def password_problem(password):
+    """Warum ein Passwort nicht taugt, sonst leer."""
+    lowered = password.lower()
+    if len(password) < MIN_PASSWORD:
+        return f"Zu kurz, bitte mindestens {MIN_PASSWORD} Zeichen. Gut sind mehrere zufällige Wörter."
+    if len(password) > 200:
+        return "Zu lang, höchstens 200 Zeichen."
+    if len(set(lowered)) < 6 or any(word in lowered for word in ("kerberos", "asterisk", "fritzbox", "passwort", "password", "12345", "qwertz")):
+        return "Zu leicht zu erraten, bitte ein anderes wählen."
+    return ""
+
+
+def setup_password():
+    """python3 server.py password: Hash fuer die .env, das Passwort selbst wird nirgends gespeichert."""
+    first = getpass.getpass("Neues Passwort: ")
+    if password_problem(first):
+        return password_problem(first)
+    if getpass.getpass("Noch einmal: ") != first:
+        return "Die Eingaben sind verschieden."
+    print(f"\nIn die .env eintragen:\nWEB_PASSWORD_HASH={Password.create(first)}")
+    return 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["password"]:
+        sys.exit(setup_password())
+    if sys.argv[1:] == ["totp"]:
+        sys.exit(setup_totp())
+    for name, fine in (("WEB_USER", USER), ("WEB_PASSWORD_HASH", OWNER.first.parts), ("WEB_TOTP_SECRET", len(OWNER.second.key) >= 16)):
+        if not fine:
+            print(f"web-ui: {name} fehlt oder ist ungueltig, Anmeldung gesperrt", file=sys.stderr, flush=True)
+    with Server(("", PORT), Handler) as server:
+        MONITOR.start()
+        print("web-ui: bereit", file=sys.stderr, flush=True)
+        server.serve_forever()

@@ -1,0 +1,18 @@
+; listen.conf - Whitelist und Blacklist
+;
+; Vorlage: nach listen.conf kopieren und dort die echten Nummern eintragen.
+; listen.conf bleibt nur auf dem Server, sie landet weder im Git noch im Image.
+;
+; Eine Nummer pro Zeile:   +49<Vorwahl ohne 0><Nummer> = Name
+;
+; - Nummern immer in E.164, also mit + und Laendervorwahl, ohne Leerzeichen:
+;   richtig: +491701234567     falsch: 01701234567, 00491701234567, +49 170 1234567
+; - Der Name ist Pflicht. Ohne Namen gilt die Nummer als nicht eingetragen.
+; - Steht eine Nummer auf beiden Listen, gewinnt die Whitelist.
+; - Aenderungen gelten ab dem naechsten Anruf, ein Reload ist nicht noetig.
+
+[whitelist]
+;+491701234567 = Beispiel
+
+[blacklist]
+;+491701234568 = Beispiel

@@ -1,0 +1,801 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Einrichtung der Telefonanlage: pruefen, beschreiben, in Asterisk-Dateien uebersetzen.
+
+Gemeinsam fuer server.py (prueft und zeigt an) und agent.py (prueft noch einmal und
+schreibt). Die Einrichtung besteht nur aus den Bausteinen in STEPS, freien Dialplan
+gibt es nicht. Ids, Nummern und Tonnamen sind eng begrenzt, denn sie landen in
+Asterisk-Dateien. Namen sind frei, landen dort aber nie. Kennwoerter stehen getrennt in
+zugang.json, die der Webprozess nicht lesen kann; die Einrichtung nennt nur ihre Kennzeichen.
+
+Direkt aufgerufen (docker-entrypoint.sh) erzeugt es die Dateien vor dem Start von Asterisk.
+"""
+import hashlib
+import ipaddress
+import json
+import os
+import random
+import re
+import secrets
+import sys
+import tempfile
+from datetime import datetime, timezone
+
+
+FOLDER = os.environ.get("KERBEROS_DIR", "/etc/asterisk/kerberos")
+SOUNDS = os.environ.get("SOUNDS_DIR", "/var/lib/asterisk/sounds/de")
+# Eingebunden von extensions.conf, musiconhold.conf und pjsip.conf
+DIALPLAN, MUSIC, SIP = "ablaeufe.conf", "musik.conf", "anschluesse.conf"
+MAX_LINES = 5
+SCHEMA, KEEP, MAX_BYTES = 5, 50, 200 * 1024
+ROUTES = {"whitelist": "Whitelist", "blacklist": "Blacklist", "unbekannt": "Alle anderen"}
+NOTICES = re.compile(r"record-warning|hinweis-[0-9a-f]{8}")  # Ansagen, die auf die Aufzeichnung hinweisen, siehe ansagen.py
+PLAYLISTS = 12  # so viele gemischte Ablaeufe aus Musik und Spots
+MAX_STEPS, MAX_DEPTH = 200, 4
+
+# Grundeinrichtung ohne eine einzige Ansage: Alle Anrufe klingeln durch, die Blacklist wird abgewiesen
+DEFAULT = {
+    "schema": SCHEMA,
+    "fritzbox": "",
+    "lines": [],
+    "phones": [{"id": "haustelefon", "name": "Haustelefon", "number": "**610"}],
+    "pieces": {"hold": [], "song": []},  # Dateien hold-<n> und song-<n>, das erste ist der Anfang
+    "spots": [],  # Dateien spot-<name>
+    "positions": [],  # Durchsagen der Warteschleife, je eine Folge von Ansagen
+    "goodbye": "",  # Ansage am Ende der Hoechstdauer
+    "times": [],
+    # Je Anschluss ("default": alle ohne eigene Regel) und Liste: {"": Ablauf, Zeit: abweichender Ablauf}
+    "routes": {"default": {"whitelist": {"": "direkt"}, "blacklist": {"": "abweisen"}, "unbekannt": {"": "direkt"}}},
+    "flows": [
+        {"id": "direkt", "name": "Direkt durch", "limit": 0, "steps": [{"type": "ring", "phone": "haustelefon", "seconds": 60, "music": False}]},
+        {"id": "abweisen", "name": "Abweisen", "limit": 0, "steps": [{"type": "pause", "seconds": 1}]},
+    ],
+}
+
+STEPS = {
+    "say": {"sounds"}, "pause": {"seconds"}, "ring": {"phone", "seconds", "music"}, "record": set(), "voicemail": {"seconds"},
+    "menu": {"sound", "invalid", "seconds", "tries", "fallback", "keys"},
+    "music": {"music"}, "round": {"music"}, "repeat": {"times", "steps"}, "back": set(),
+}
+
+
+# ---- Pruefen ----
+
+class Invalid(Exception):
+    """Aufbau falsch, kann nicht aus der Oberflaeche stammen."""
+
+
+def need(condition, text):
+    if not condition:
+        raise Invalid(text)
+
+
+def whole(value, low, high):
+    return type(value) is int and low <= value <= high
+
+
+def matches(pattern, value):
+    return isinstance(value, str) and re.fullmatch(pattern, value, re.ASCII) is not None
+
+
+ID, SOUND = r"[a-z][a-z0-9-]{0,30}", r"[a-z0-9-]{1,60}"
+
+
+def check(config, sounds=None):
+    """Liefert verstaendliche Maengel. sounds: vorhandene Ansagen, None prueft sie nicht.
+    Falscher Aufbau ist ein Mangel, mehr wird dann nicht geprueft."""
+    try:
+        return structure(config, sounds)
+    except Invalid as err:
+        return [str(err)]
+    except RecursionError:
+        return ["Die Einrichtung ist zu tief verschachtelt."]
+
+
+def fields(value, wanted, what):
+    need(isinstance(value, dict) and value.keys() == wanted, f"{what}: Aufbau ungültig.")
+
+
+def name_ok(value):
+    return isinstance(value, str) and 0 < len(value) <= 60 and value == value.strip() and value.isprintable()
+
+
+def private_address(value):
+    """Nur das Heimnetz: Sonst liesse sich die Anmeldung zu einem fremden Server umleiten."""
+    if value == "fritz.box":
+        return True
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return address.is_private and not (address.is_loopback or address.is_unspecified or address.is_link_local)
+
+
+def user_ok(value):
+    return matches(r"[A-Za-z0-9][A-Za-z0-9._-]{1,31}", value) and not re.fullmatch(r"leitung\d", value)
+
+
+def password_ok(value):
+    return isinstance(value, str) and 0 < len(value) <= 128 and value.isprintable() and value == value.strip() and "\\" not in value
+
+
+def line_title(line):
+    return line["name"] or f"Anschluss {line['id']}"
+
+
+def lines_problems(config):
+    problems, lines = [], config["lines"]
+    need(isinstance(config["fritzbox"], str) and isinstance(lines, list) and len(lines) <= MAX_LINES, "Anschlüsse: Aufbau ungültig.")
+    if config["fritzbox"] and not private_address(config["fritzbox"]):
+        problems.append("Die Adresse der Fritzbox muss eine IPv4-Adresse im Heimnetz sein, zum Beispiel 192.168.178.1.")
+    for line in lines:
+        fields(line, {"id", "name", "user", "password"}, "Anschluss")
+        need(whole(line["id"], 1, MAX_LINES) and (line["name"] == "" or name_ok(line["name"])), "Anschluss: Name ungültig.")
+        need(line["password"] == "" or matches(r"[0-9a-f]{8}", line["password"]), "Anschluss: Kennwort ungültig.")
+        if not user_ok(line["user"]):
+            need(isinstance(line["user"], str), "Anschluss: Benutzername ungültig.")
+            problems.append(f"{line_title(line)}: Der Benutzername darf nur aus 2 bis 32 Buchstaben, Ziffern, Punkt, Binde- und Unterstrich bestehen.")
+    for key, text in (("id", "Ein Anschluss ist doppelt."), ("user", "Zwei Anschlüsse haben denselben Benutzernamen. Jeder braucht ein eigenes IP-Telefon.")):
+        if len({line[key] for line in lines}) != len(lines):
+            problems.append(text)
+    if lines and not config["fritzbox"]:
+        problems.append("Die Adresse der Fritzbox fehlt.")
+    return problems
+
+
+def times_problems(config):
+    times, problems = config["times"], []
+    need(isinstance(times, list) and len(times) <= 10, "Zeiten: Aufbau ungültig.")
+    for entry in times:
+        fields(entry, {"id", "name", "days", "from", "to"}, "Zeit")
+        need(matches(ID, entry["id"]) and name_ok(entry["name"]), "Zeit: Name ungültig.")
+        need(all(matches(r"([01][0-9]|2[0-3]):[0-5][0-9]", entry[k]) for k in ("from", "to")), "Zeit: Uhrzeit ungültig.")
+        days = entry["days"]
+        need(isinstance(days, list) and all(whole(d, 1, 7) for d in days) and days == sorted(set(days)), "Zeit: Tage ungültig.")
+        if not days:
+            problems.append(f"{entry['name']}: Bitte mindestens einen Tag wählen.")
+    need(len({entry["id"] for entry in times}) == len(times), "Eine Zeit ist doppelt.")
+    return problems
+
+
+def structure(config, sounds):
+    problems = []
+    fields(config, set(DEFAULT), "Einrichtung")
+    need(type(config["schema"]) is int and config["schema"] == SCHEMA, "Diese Einrichtung stammt aus einer anderen Version von Kerberos.")
+    need(len(json.dumps(config)) <= MAX_BYTES, "Die Einrichtung ist zu groß.")
+    problems += lines_problems(config)
+    phones, flows = config["phones"], config["flows"]
+    need(isinstance(phones, list) and len(phones) <= 20 and isinstance(flows, list) and 0 < len(flows) <= 30, "Zu viele oder keine Abläufe.")
+    for phone in phones:
+        fields(phone, {"id", "name", "number"}, "Haustelefon")
+        need(matches(ID, phone["id"]) and name_ok(phone["name"]), "Haustelefon: Name ungültig.")
+        # **7xx waehlt auf der Fritzbox das Telefonbuch, also nach draussen und auf eigene Kosten
+        if not matches(r"\*\*[1-689][0-9]{0,2}", phone["number"]):
+            problems.append(f"{phone['name']}: Nur interne Nummern wie **610 sind erlaubt, keine Kurzwahlen (**7…).")
+    fields(config["pieces"], {"hold", "song"}, "Musik")
+    for numbers in config["pieces"].values():
+        need(isinstance(numbers, list) and len(numbers) <= 50 and all(whole(v, 1, 999999) for v in numbers) and len(set(numbers)) == len(numbers), "Musik ungültig.")
+    need(isinstance(config["positions"], list) and len(config["positions"]) <= 20 and all(
+        isinstance(p, list) and 0 < len(p) <= 5 and all(matches(SOUND, s) for s in p) for p in config["positions"]), "Warteposition: Ansage ungültig oder nicht ausgewählt.")
+    need(config["goodbye"] == "" or matches(SOUND, config["goodbye"]), "Ende der Höchstdauer: Ansage ungültig.")
+    need(isinstance(config["spots"], list) and len(config["spots"]) <= 50 and all(matches(r"[a-z0-9-]{1,40}", v) for v in config["spots"])
+         and len(set(config["spots"])) == len(config["spots"]), "Spots ungültig.")
+    used = {f"spot-{v}" for v in config["spots"]} | {s for p in config["positions"] for s in p} | ({config["goodbye"]} - {""})
+    known = {phone["id"] for phone in phones}
+    need(len(known) == len(phones), "Ein Haustelefon ist doppelt.")
+    ids = set()
+    for flow in flows:
+        fields(flow, {"id", "name", "limit", "steps"}, "Ablauf")
+        need(matches(ID, flow["id"]) and flow["id"] not in ids and name_ok(flow["name"]), "Ablauf: Name ungültig oder doppelt.")
+        need(whole(flow["limit"], 0, 3600), "Ablauf: Höchstdauer ungültig.")
+        ids.add(flow["id"])
+        seen = {"count": 0}
+        walk(flow, flow["steps"], known, problems, used, seen, {"warned": False, "record": False, "said": False, "menu": False}, 0, False)
+        if flow["limit"] and flow["limit"] < 30:
+            problems.append(f"{flow['name']}: Die Höchstdauer muss mindestens 30 Sekunden sein.")
+    problems += times_problems(config)
+    times, lines, routes = {t["id"] for t in config["times"]}, {str(line["id"]) for line in config["lines"]}, config["routes"]
+    need(isinstance(routes, dict) and "default" in routes and routes.keys() <= lines | {"default"}, "Zuordnung: Anschluss fehlt.")
+    for rule in routes.values():
+        fields(rule, set(ROUTES), "Zuordnung")
+        for choice in rule.values():
+            need(isinstance(choice, dict) and "" in choice and choice.keys() <= times | {""}, "Zuordnung: Zeit fehlt.")
+            need(all(isinstance(v, str) and v in ids for v in choice.values()), "Zuordnung: Ablauf fehlt.")
+    if sounds is not None:
+        problems += [f"Die Ansage „{name}“ fehlt." for name in sorted(used - set(sounds))]
+    return list(dict.fromkeys(problems))
+
+
+def walk(flow, steps, phones, problems, used, seen, state, depth, looped):
+    title = flow["name"]
+    need(isinstance(steps, list) and depth <= MAX_DEPTH, f"{title}: Aufbau ungültig.")
+    if not steps:
+        problems.append(f"{title}: Ein Abschnitt ist leer.")
+    for index, step in enumerate(steps):
+        seen["count"] += 1
+        need(seen["count"] <= MAX_STEPS, f"{title}: zu viele Bausteine.")
+        kind = step.get("type") if isinstance(step, dict) else None
+        need(isinstance(kind, str) and kind in STEPS, f"{title}: unbekannter Baustein.")
+        fields(step, STEPS[kind] | {"type"}, title)
+        last = index == len(steps) - 1
+        sound = lambda v: need(matches(SOUND, v), f"{title}: Ansage ungültig oder nicht ausgewählt.") or used.add(v)
+        if kind == "say":
+            need(isinstance(step["sounds"], list) and 0 < len(step["sounds"]) <= 20, f"{title}: Ansage fehlt.")
+            for value in step["sounds"]:
+                sound(value)
+            state["said"] = True
+            state["warned"] |= any(NOTICES.fullmatch(v) for v in step["sounds"])
+        elif kind == "pause":
+            need(type(step["seconds"]) in (int, float) and 0.1 <= step["seconds"] <= 60, f"{title}: Eine Pause dauert 0,1 bis 60 Sekunden.")
+        elif kind == "ring":
+            need(isinstance(step["phone"], str) and step["phone"] in phones, f"{title}: Das Haustelefon, das hier klingeln soll, gibt es nicht.")
+            need(type(step["music"]) is bool and type(step["seconds"]) is int, f"{title}: Klingeln ungültig.")
+            if not 10 <= step["seconds"] <= 600:
+                problems.append(f"{title}: Klingeln dauert 10 bis 600 Sekunden.")
+        elif kind == "record":
+            if not state["warned"]:
+                problems.append(f"{title}: Vor der Aufzeichnung muss der Hinweis darauf laufen.")
+            if state["record"] or looped:
+                problems.append(f"{title}: Ein Anruf kann nur einmal aufgezeichnet werden.")
+            state["record"] = True
+        elif kind == "voicemail":
+            need(whole(step["seconds"], 10, 600), f"{title}: Eine Nachricht dauert höchstens 10 bis 600 Sekunden.")
+            used.add("beep")
+            if not state["said"]:
+                problems.append(f"{title}: Vor der Voicemail muss eine Ansage laufen.")
+            if state["record"] or looped:
+                problems.append(f"{title}: Ein Anruf kann nur einmal aufgezeichnet werden.")
+            state["record"] = True
+        elif kind == "back":
+            if not state["menu"] or looped or not last:
+                problems.append(f"{title}: Zurück zum Menü geht nur am Ende einer Taste.")
+            if not flow["limit"]:
+                problems.append(f"{title}: Zurück zum Menü braucht eine Höchstdauer, sonst endet der Anruf nie.")
+        elif kind in ("music", "round"):
+            need(step["music"] in ("hold", "song"), f"{title}: Musik ungültig.")
+        elif kind == "repeat":
+            need(whole(step["times"], 0, 50), f"{title}: Wiederholung ungültig.")
+            walk(flow, step["steps"], phones, problems, used, seen, state, depth + 1, True)
+            if step["times"] == 0:
+                if not last:
+                    problems.append(f"{title}: Nach einer endlosen Wiederholung kommt nichts mehr.")
+                if not flow["limit"]:
+                    problems.append(f"{title}: Eine endlose Wiederholung braucht eine Höchstdauer.")
+                # Sonst raste die Schleife im Kreis, sobald eine Datei fehlt
+                if not any(s["type"] in ("music", "round") or s["type"] == "pause" and s["seconds"] >= 1 for s in step["steps"]):
+                    problems.append(f"{title}: Eine endlose Wiederholung braucht Musik oder eine Pause ab einer Sekunde.")
+        elif kind == "menu":
+            sound(step["sound"]), sound(step["invalid"])
+            need(whole(step["seconds"], 1, 30) and whole(step["tries"], 1, 10), f"{title}: Menü ungültig.")
+            need(isinstance(step["keys"], dict) and step["keys"] and all(matches(r"[0-9*#]", k) for k in step["keys"]), f"{title}: Tasten ungültig.")
+            need(isinstance(step["fallback"], str) and step["fallback"] in step["keys"], f"{title}: Im Menü fehlt, was ohne Taste passiert.")
+            if not last or looped:
+                problems.append(f"{title}: Ein Menü muss am Ende stehen und darf nicht wiederholt werden.")
+            for branch in step["keys"].values():
+                walk(flow, branch, phones, problems, used, seen, {**state, "menu": True}, depth + 1, False)
+
+
+def step_sounds(steps):
+    for step in steps:
+        if step["type"] == "say":
+            yield from step["sounds"]
+        elif step["type"] == "menu":
+            yield from (step["sound"], step["invalid"])
+        for inner in (step.get("steps", []), *step.get("keys", {}).values()):
+            yield from step_sounds(inner)
+
+
+def sounds_of(config):
+    """Alle Ansagen und Spots, auf die sich eine Einrichtung bezieht."""
+    return {s for flow in config["flows"] for s in step_sounds(flow["steps"])} | {f"spot-{s}" for s in config["spots"]} | {
+        f"{kind}-{n}" for kind, numbers in config["pieces"].items() for n in numbers} | {s for p in config["positions"] for s in p} | ({config["goodbye"]} - {""})
+
+
+def music_kinds(steps):
+    """Welche Musik ein Ablauf braucht."""
+    for step in steps:
+        if step.get("music"):
+            yield "hold" if step["type"] == "ring" else step["music"]
+        for inner in (step.get("steps", []), *step.get("keys", {}).values()):
+            yield from music_kinds(inner)
+
+
+def musical(config):
+    """Musikdateien haengen von den verwendeten Arten ab."""
+    return {f"{kind}-{piece}" for flow in config["flows"] for kind in music_kinds(flow["steps"]) for piece in config["pieces"][kind]}
+
+
+def available():
+    """Ansagen, die es in allen drei Codecs gibt."""
+    try:
+        names = os.listdir(SOUNDS)
+    except OSError:
+        return set()
+    by_codec = [{n[:-len(e)] for n in names if n.endswith(e)} for e in (".g722", ".alaw", ".ulaw")]
+    return set.intersection(*by_codec)
+
+
+def unannounced(flow):
+    """Voicemail ohne Hinweis seit dem letzten Klingeln. Gehoert nicht in check(): Eine aeltere Version,
+    die schon laeuft, soll gueltig bleiben, nur neu veroeffentlichen laesst sie sich so nicht."""
+    def walk(steps, told):
+        for step in steps:
+            if step["type"] == "say":
+                told = told or any(NOTICES.fullmatch(s) for s in step["sounds"])
+            elif step["type"] == "ring":
+                told = False
+            elif step["type"] == "voicemail" and not told:
+                return None
+            elif step["type"] == "repeat":
+                told = walk(step["steps"], told)
+            elif step["type"] == "menu" and any(walk(branch, told) is None for branch in step["keys"].values()):
+                return None
+            if told is None:
+                return None
+        return told
+    return walk(flow["steps"], False) is None
+
+
+def problems(config, known=None):
+    """Alles, was gegen eine Veroeffentlichung spricht. known: Kennzeichen vorhandener Kennwoerter."""
+    sounds = available()
+    return check(config, sounds) or [
+        *(f"{flow['name']}: Vor der Voicemail muss eine Ansage mit Hinweis auf die Aufzeichnung laufen, nach dem letzten Klingeln."
+          for flow in config["flows"] if unannounced(flow)),
+        *(f"{flow['name']}: Dafür ist noch keine Musik ausgewählt, siehe Musik und Spots." for flow in config["flows"]
+          if any(not config["pieces"][kind] for kind in music_kinds(flow["steps"]))),
+        *(f"Die Musik „{name}“ fehlt." for name in sorted(musical(config) - sounds)),
+        *(f"{line_title(line)}: Das Kennwort fehlt." for line in config["lines"] if known is not None and line["password"] not in known)]
+
+
+# ---- Beschreiben, fuer Anzeige und Vergleich ----
+
+def duration(seconds):
+    if seconds >= 60 and seconds % 60 == 0:
+        return "1 Minute" if seconds == 60 else f"{seconds // 60} Minuten"
+    return "1 Sekunde" if seconds == 1 else f"{seconds} Sekunden".replace(".", ",")
+
+
+def days_text(days):
+    known = {(1, 2, 3, 4, 5, 6, 7): "täglich", (1, 2, 3, 4, 5): "montags bis freitags", (6, 7): "samstags und sonntags"}
+    return known.get(tuple(days)) or ", ".join(("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")[d - 1] for d in days)
+
+
+def describe(config, label=lambda name: name):
+    """[{title, lines: [[Tiefe, Text]]}], nur fuer geprueften Aufbau."""
+    phones = {p["id"]: p["name"] for p in config["phones"]}
+    music = {"hold": "Warteschleife", "song": "Lied"}
+
+    def lines(steps, depth):
+        for step in steps:
+            kind = step["type"]
+            if kind == "say":
+                yield depth, "Ansage: " + ", ".join(label(s) for s in step["sounds"])
+            elif kind == "pause":
+                yield depth, f"Pause, {duration(step['seconds'])}"
+            elif kind == "ring":
+                yield depth, f"{phones[step['phone']]} klingelt, bis zu {duration(step['seconds'])}, der Anrufer hört " + ("Musik und Spots" if step["music"] else "das Freizeichen")
+            elif kind == "record":
+                yield depth, "Aufzeichnung beginnt"
+            elif kind == "voicemail":
+                yield depth, f"Signalton, dann Nachricht aufnehmen, bis zu {duration(step['seconds'])} oder 8 Sekunden Stille"
+            elif kind == "back":
+                yield depth, "Zurück zum Menü"
+            elif kind == "music":
+                yield depth, f"Ein Stück Musik ({music[step['music']]})"
+            elif kind == "round":
+                yield depth, f"Musik ({music[step['music']]}), Warteposition, Spot"
+            elif kind == "repeat":
+                yield depth, f"{step['times']}-mal wiederholen:" if step["times"] else "Bis zur Höchstdauer wiederholen:"
+                yield from lines(step["steps"], depth + 1)
+            elif kind == "menu":
+                yield depth, f"Ansage: {label(step['sound'])}, dann {duration(step['seconds'])} Zeit für eine Taste"
+                for key, branch in sorted(step["keys"].items()):
+                    yield depth + 1, f"Taste {key}:"
+                    yield from lines(branch, depth + 2)
+                yield depth + 1, f"Keine Taste nach {step['tries']} Versuchen: weiter wie Taste {step['fallback']}"
+                yield depth + 1, f"Falsche Taste: {label(step['invalid'])}, dann noch einmal"
+
+    def song(kind):
+        if not config["pieces"][kind]:
+            return "keine"
+        name = label(f"{kind}-{config['pieces'][kind][0]}")
+        return name.rpartition(", Teil ")[0] or name
+
+    flows = {f["id"]: f for f in config["flows"]}
+    names = {str(line["id"]): line_title(line) for line in config["lines"]}
+    rules, times = [], {t["id"]: t["name"] for t in config["times"]}
+    for target, rule in sorted(config["routes"].items(), key=lambda e: (e[0] != "default", e[0])):
+        rules.append([0, names[target] if target != "default" else "Alle übrigen Nummern" if len(config["routes"]) > 1 else "Alle Nummern"])
+        for key, text in ROUTES.items():
+            rules.append([1, f"{text}: {flows[rule[key]['']]['name']}" + "".join(f", {name}: {flows[rule[key][t]]['name']}" for t, name in times.items() if t in rule[key])])
+    out = [{"title": "Zuordnung", "lines": rules},
+           {"title": "Zeiten", "lines": [[0, f"{t['name']}: {days_text(t['days'])} {t['from']} bis {t['to']} Uhr"] for t in config["times"]]},
+           {"title": "Anschlüsse", "lines": [[0, f"Fritzbox: {config['fritzbox'] or 'noch nicht eingetragen'}"]] + [
+               [0, f"{line_title(line)}: Benutzer {line['user']}, " + (f"Kennwort gespeichert ({line['password'][:4]})" if line["password"] else "Kennwort fehlt")]
+               for line in config["lines"]]},
+           {"title": "Haustelefone", "lines": [[0, f"{p['name']}: {p['number']}"] for p in config["phones"]]},
+           {"title": "Musik und Spots", "lines": [[0, f"Musik {text}: {song(kind)}"] for kind, text in (("hold", "der Warteschleife"), ("song", "„Lied“"))] + [
+                                                 [0, "Spots: " + (", ".join(label(f"spot-{s}").removeprefix("Spot ") for s in config["spots"]) or "keine")]] + [
+                                                 [0, f"Warteposition {n}: " + ", ".join(map(label, p))] for n, p in enumerate(config["positions"], 1)] + [
+                                                 [0, "Ende der Höchstdauer: " + (label(config["goodbye"]) if config["goodbye"] else "auflegen ohne Ansage")]]}]
+    for flow in config["flows"]:
+        body = [list(line) for line in lines(flow["steps"], 0)] + [[0, "Auflegen"]]
+        if flow["limit"]:
+            body.insert(0, [0, f"Höchstdauer {duration(flow['limit'])}"])
+        out.append({"title": flow["name"], "lines": body, "flow": flow["id"]})
+    return out
+
+
+# ---- Uebersetzen ----
+
+WARNING = "; Von Kerberos erzeugt. Aenderungen gehen beim naechsten Veroeffentlichen oder Start verloren.\n"
+
+
+def playlists(config):
+    """{Name: Dateien}. Der Name haengt am Inhalt: Alte Anrufe zeigen weiter, was damals lief."""
+    key = hashlib.sha256(json.dumps([config["pieces"]["hold"], config["spots"]]).encode()).hexdigest()[:8]
+    dice, out = random.Random(key), {}
+    if not config["pieces"]["hold"]:
+        return out
+    for number in range(1, PLAYLISTS + 1):
+        first, *rest = config["pieces"]["hold"]  # das erste Stueck ist der Anfang des Lieds
+        spots = list(config["spots"])
+        dice.shuffle(rest), dice.shuffle(spots)
+        music, entries = [first, *rest], []
+        for index in range(max(len(music), len(spots))):
+            entries.append(f"hold-{music[index % len(music)]}")
+            if index < len(spots):
+                entries.append(f"spot-{spots[index]}")
+        out[f"warte-{key}-{number}"] = entries
+    return out
+
+
+def render_music(configs):
+    out = [WARNING]
+    for name, entries in {k: v for c in configs for k, v in playlists(c).items()}.items():
+        out.append(f"\n[{name}]\nmode=playlist\n" + "".join(f"entry={SOUNDS}/{entry}\n" for entry in entries))
+    return "".join(out)
+
+
+class Context:
+    def __init__(self, name):
+        self.name, self.lines = name, []
+
+    def exten(self, number, first):
+        self.lines.append(f"exten => {number},1,{first}")
+
+    def add(self, app, label=""):
+        self.lines.append(f" same => n{f'({label})' if label else ''},{app}")
+
+
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def windows(entry):
+    """Zeitfenster fuer GotoIfTime. Ueber Mitternacht gehoert der Morgen zum Tag davor: "Fr 22 bis 7" endet samstags."""
+    before = lambda text: "{:02d}:{:02d}".format(*divmod(int(text[:2]) * 60 + int(text[3:]) - 1, 60))  # GotoIfTime zaehlt die letzte Minute mit
+    days = lambda shift: "&".join(DAYS[(d - 1 + shift) % 7] for d in entry["days"])
+    if entry["from"] < entry["to"]:
+        return [f"{entry['from']}-{before(entry['to'])},{days(0)}"]
+    return [f"{entry['from']}-23:59,{days(0)}", *([f"00:00-{before(entry['to'])},{days(1)}"] if entry["to"] != "00:00" else [])]
+
+
+def render_choice(config, route):
+    """Welcher Ablauf gilt fuer diese Liste, den angerufenen Anschluss und die Uhrzeit."""
+    context = Context(route)
+    context.exten("s", f"NoOp(PFAD {route} ${{NUM}} ${{NAME}})")  # wertet auch server.py aus
+    context.add(f"Set(PFAD={route})")
+    own = [target for target in config["routes"] if target != "default"]
+    for target in own:
+        context.add(f'GotoIf($["${{ANSCHLUSS}}"="{target}"]?anschluss{target})')
+    for target in ("default", *own):
+        choice, label = config["routes"][target][route], "" if target == "default" else f"anschluss{target}"
+        context.add(f"NoOp(REGEL {target})", label)
+        for entry in config["times"]:  # bei Ueberschneidung gilt die erste
+            for window in windows(entry) if entry["id"] in choice else ():
+                context.add(f"GotoIfTime({window},*,*?ablauf-{choice[entry['id']]},s,1)")
+        context.add(f"Goto(ablauf-{choice['']},s,1)")
+    return f"\n[{route}]\n" + "\n".join(context.lines) + "\n"
+
+
+def render_dialplan(config, version):
+    """Je Liste ein Kontext, der den Ablauf auswaehlt, je Ablauf und Menue ein weiterer."""
+    phones = {p["id"]: p["number"] for p in config["phones"]}
+    flows = {f["id"]: f for f in config["flows"]}
+    queue = next(iter(playlists(config)), "").rpartition("-")[0]  # leer ohne Musik
+    out = [WARNING, "\n[globals](+)\n", f"KERBEROS_VERSION={version}\n", f"SPOTS={'&'.join(config['spots'])}\n",
+           f"POSITIONEN={len(config['positions'])}\n", *(f"POSITION_{n}={'&'.join(p)}\n" for n, p in enumerate(config["positions"], 1)),
+           f"ENDANSAGE={config['goodbye']}\n", *(f"STUECKE_{kind}={'&'.join(map(str, numbers))}\n" for kind, numbers in config["pieces"].items())]
+    if config["lines"]:
+        first = main_line(config)
+        # Kontoname fuer die Anzeige am Telefon; auf ihn meldet sich der erste Anschluss auch an
+        out.append(f"KONTO={first['user']}\n")
+        if first["user"] != "asterisk":
+            out.append(f"\n[incoming_calls]\nexten => {first['user']},1,Goto(leitung{first['id']},1)\n")
+    for route in ROUTES:
+        out.append(render_choice(config, route))
+    for flow in flows.values():
+        contexts, count = [], [0]
+        # Klingelt es zuerst, bleibt der Anruf bis zum Abheben kostenlos: nicht vorher annehmen
+        quiet = flow["steps"][0]["type"] == "ring" and not flow["steps"][0]["music"]
+
+        def number():
+            count[0] += 1
+            return count[0]
+
+        def steps(context, items):
+            for index, step in enumerate(items):
+                kind, n = step["type"], number()
+                if kind == "say":
+                    # Direkt aufeinander folgende Ansagen in einem Aufruf, sonst fehlt eine im Ereignisprotokoll
+                    if index and items[index - 1]["type"] == "say":
+                        continue
+                    sounds = []
+                    for other in items[index:]:
+                        if other["type"] != "say":
+                            break
+                        sounds += other["sounds"]
+                    after = items[index:][next((i for i, s in enumerate(items[index:]) if s["type"] != "say"), len(items)):]
+                    if after and after[0]["type"] == "voicemail":
+                        sounds.append("beep")
+                    context.add(f"Playback({'&'.join(sounds)})")
+                elif kind == "pause":
+                    context.add(f"Wait({step['seconds']})")
+                elif kind == "ring":
+                    target = f"PJSIP/{phones[step['phone']]}@fritzbox_endpoint"
+                    context.add("Gosub(anzeige,s,1)")
+                    if flow["limit"]:
+                        context.add("Set(TIMEOUT(absolute)=0)")  # die Hoechstdauer soll kein Gespraech beenden
+                    if step["music"]:
+                        if quiet:
+                            context.add("Answer()")
+                        context.add(f"Set(ABLAUF={queue}-${{RAND(1,{PLAYLISTS})}})")
+                        context.add(f"Set(ENDE=$[${{EPOCH}}+{step['seconds']}])")
+                        context.add(f"Dial({target},$[${{ENDE}}-${{EPOCH}}],m(${{ABLAUF}})U(telefoncodec))", f"klingeln{n}")
+                        # Beendet die Fritzbox das Klingeln vorzeitig, klingelt es weiter bis zum Ende der Wartezeit
+                        context.add(f'GotoIf($["${{DIALSTATUS}}"="NOANSWER" & ${{ENDE}}-${{EPOCH}}>5]?klingeln{n})')
+                    else:
+                        context.add(f"Dial({target},{step['seconds']},rU(telefoncodec))")
+                    context.add("NoOp(NICHT ERREICHT ${DIALSTATUS})")
+                    if flow["limit"]:
+                        context.add('Set(TIMEOUT(absolute)=${IF($[${FRIST}>${EPOCH}]?$[${FRIST}-${EPOCH}]:1)})')
+                elif kind == "record":
+                    context.add("Gosub(aufzeichnen,s,1)")
+                elif kind == "back":
+                    context.add("Goto(s,1)")
+                elif kind == "voicemail":
+                    if not index or items[index - 1]["type"] != "say":
+                        context.add("Playback(beep)")
+                    context.add(f"Gosub(nachricht,s,1({step['seconds']}))")
+                elif kind == "music":
+                    context.add(f"Gosub(musik,s,1({step['music']}))")
+                elif kind == "round":
+                    context.add(f"Gosub(warteschleife,s,1({step['music']}))")
+                elif kind == "repeat":
+                    context.add(f"Set(RUNDEN{n}=0)")
+                    context.add(f"Set(RUNDEN{n}=$[${{RUNDEN{n}}}+1])", f"runde{n}")
+                    steps(context, step["steps"])
+                    context.add(f"GotoIf($[${{RUNDEN{n}}}<{step['times']}]?runde{n})" if step["times"] else f"Goto(runde{n})")
+                elif kind == "menu":
+                    name = f"menue-{flow['id']}-{n}"
+                    context.add(f"Goto({name},s,1)")
+                    menu = Context(name)
+                    contexts.append(menu)
+                    menu.exten("s", "Set(VERSUCHE=0)")
+                    menu.add("Set(VERSUCHE=$[${VERSUCHE}+1])", "menu")
+                    menu.add(f"GotoIf($[${{VERSUCHE}}>{step['tries']}]?ohne,1)")
+                    menu.add(f"Background({step['sound']})")
+                    menu.add(f"WaitExten({step['seconds']})")
+                    for key, branch in sorted(step["keys"].items()):
+                        menu.exten(key, "NoOp(TASTE ${EXTEN})")
+                        steps(menu, branch)
+                        menu.add("Hangup()")
+                    menu.exten("ohne", f"Goto({step['fallback']},2)")  # ohne TASTE, es wurde ja keine gedrueckt
+                    menu.exten("i", f"Playback({step['invalid']})")
+                    menu.add("Goto(s,menu)")
+                    menu.exten("t", "Goto(s,menu)")
+
+        entry = Context(f"ablauf-{flow['id']}")
+        contexts.append(entry)
+        entry.exten("s", f"NoOp(ABLAUF {flow['id']})")
+        entry.add(f"Set(WEG={flow['id']})")
+        if flow["limit"]:
+            entry.add(f"Set(TIMEOUT(absolute)={flow['limit']})")
+            entry.add(f"Set(FRIST=$[${{EPOCH}}+{flow['limit']}])")
+        if not quiet:
+            entry.add("Answer()")
+        steps(entry, flow["steps"])
+        entry.add("Hangup()")
+        for context in contexts:
+            out.append(f"\n[{context.name}]\ninclude => zeitlimit\n" + "\n".join(context.lines) + "\n")
+    return "".join(out)
+
+
+def main_line(config):
+    return min(config["lines"], key=lambda line: line["id"])
+
+
+def registration(line):
+    return "fritzbox" if line["id"] == 1 else f"fritzbox{line['id']}"
+
+
+def render_sip(config, known):
+    """PJSIP: je Anschluss eine Anmeldung, ein gemeinsamer Endpunkt. Enthaelt Kennwoerter."""
+    out = [WARNING]
+    lines = [line for line in config["lines"] if line["password"] in known]
+    if not lines or not config["fritzbox"]:
+        return WARNING + "; Noch kein Anschluss eingerichtet\n"
+    box, first = config["fritzbox"], min(lines, key=lambda line: line["id"])
+
+    def section(name, **values):
+        out.append(f"\n[{name}]\n" + "".join(f"{k} = {v}\n" for k, v in values.items()))
+
+    for line in lines:
+        name = registration(line)
+        # Nie aufgeben. Ohne diese Werte bleibt Asterisk nach einer einzigen Ablehnung oder zehn
+        # Minuten ohne Fritzbox fuer immer abgemeldet, auch wenn sie laengst wieder da ist.
+        section(name, type="registration", transport="transport-udp", outbound_auth=f"{name}_auth", server_uri=f"sip:{box}",
+                client_uri=f"sip:{line['user']}@{box}", contact_user=line["user"] if line is first else f"leitung{line['id']}",
+                max_retries=1000000, retry_interval=60, forbidden_retry_interval=120, fatal_retry_interval=120,
+                max_random_initial_delay=1)  # sonst bis zu zehn Sekunden Verzoegerung beim Veroeffentlichen
+        section(f"{name}_auth", type="auth", auth_type="userpass", username=line["user"], password=known[line["password"]].replace(";", "\\;"))
+    auth = f"{registration(first)}_auth"
+    # Die Fritzbox meldet sich mit dem Konto des angerufenen Anschlusses. from_user bleibt weg,
+    # sonst fehlt der Anzeigename (siehe [anzeige] in extensions.conf).
+    section("fritzbox_endpoint", type="endpoint", transport="transport-udp", context="incoming_calls", disallow="all", allow="g722,alaw,ulaw",
+            direct_media="yes", rtp_symmetric="yes", force_rport="yes", send_pai="yes", send_rpid="yes", rewrite_contact="yes",
+            auth=",".join(f"{registration(line)}_auth" for line in lines), outbound_auth=auth, aors="fritzbox_aor", identify_by="ip", from_domain=box)
+    section("fritzbox_aor", type="aor", contact=f"sip:{box}:5060")
+    section("fritzbox_identify", type="identify", endpoint="fritzbox_endpoint", match=box)
+    # Nur Ueberwachung (Antwortzeit). Bewusst getrennt von fritzbox_aor: Antwortet die Fritzbox nicht
+    # auf OPTIONS, bleiben Anrufe moeglich. Asterisk pingt nur Adressen, die zu einem Endpunkt gehoeren.
+    section("fritzbox_monitor", type="endpoint", transport="transport-udp", context="gesperrt", disallow="all", allow="alaw", identify_by="ip",
+            auth=auth, outbound_auth=auth, from_user=first["user"], from_domain=box, aors="fritzbox_monitor_aor")
+    section("fritzbox_monitor_aor", type="aor", contact=f"sip:{box}:5060", qualify_frequency=30, qualify_timeout="3.0")
+    return "".join(out)
+
+
+# ---- Ablage: versionen/<n>.json unveraenderlich, aktiv.json, entwurf.json ----
+
+def path(*parts):
+    return os.path.join(FOLDER, *parts)
+
+
+def write(target, text, mode=0o644):
+    """Erst vollstaendig schreiben, dann ersetzen: niemand sieht eine halbe Datei."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".neu-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)  # 0644: der Webprozess darf lesen
+        os.replace(tmp, target)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def raw(*parts):
+    try:
+        with open(path(*parts), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def upgrade(config):
+    """Bringt eine aeltere Einrichtung auf den heutigen Aufbau, ohne dass sich fuer Anrufer etwas aendert."""
+    if not isinstance(config, dict):
+        return config
+    if config.get("schema") == 1:  # damals ohne Anschluesse: uebernimmt die aktiven, sonst waere die Anlage taub
+        current = raw("aktiv.json")
+        current = current.get("config") if isinstance(current, dict) else None
+        if not isinstance(current, dict) or not {"fritzbox", "lines"} <= current.keys():
+            current = DEFAULT
+        config = {**config, "schema": 2, "fritzbox": current["fritzbox"], "lines": current["lines"]}
+    if config.get("schema") == 2 and isinstance(config.get("routes"), dict) and isinstance(config.get("flows"), list):
+        config = {**config, "schema": 3, "times": [], "routes": {"default": {k: {"": v} for k, v in config["routes"].items()}}}
+    if config.get("schema") == 3 and isinstance(config.get("pieces"), list):
+        config = {**config, "schema": 4, "pieces": {"hold": config["pieces"], "song": config["pieces"]}}
+    if config.get("schema") == 4 and isinstance(config.get("positions"), list):
+        config = {**config, "schema": 5, "goodbye": "busy", "positions": [["position-start", f"position-{n}", "position-ende"] for n in config["positions"]]}
+    return config
+
+
+def read(*parts):
+    """Eintrag mit geprueftem Aufbau oder None."""
+    entry = raw(*parts)
+    if not isinstance(entry, dict) or "config" not in entry:
+        return None
+    entry["config"] = upgrade(entry["config"])
+    return None if check(entry["config"]) else entry
+
+
+def passwords():
+    """{Kennzeichen: Kennwort}, nur mit den Rechten von Asterisk lesbar."""
+    found = raw("zugang.json")
+    return found if isinstance(found, dict) else {}
+
+
+def add_password(value):
+    if not password_ok(value):
+        raise ValueError("ungueltiges Kennwort")
+    known, key = passwords(), secrets.token_hex(4)
+    write(path("zugang.json"), dump({**known, key: value}), 0o600)
+    return key
+
+
+def forget_passwords():
+    """Loescht, was weder eine Version noch der Entwurf braucht."""
+    used = {line["password"] for e in (active(), draft(), *versions()) if e for line in e["config"]["lines"]}
+    known = passwords()
+    if not known.keys() <= used:
+        write(path("zugang.json"), dump({k: v for k, v in known.items() if k in used}), 0o600)
+
+
+def numbers():
+    """Vorhandene Versionen, neueste zuerst."""
+    try:
+        found = [re.fullmatch(r"(\d{1,9})\.json", name) for name in os.listdir(path("versionen"))]
+    except OSError:
+        return []
+    return sorted((int(m[1]) for m in found if m), reverse=True)
+
+
+def versions():
+    return [entry for entry in (read("versionen", f"{n}.json") for n in numbers()) if entry]
+
+
+def active():
+    return read("aktiv.json")
+
+
+def draft():
+    return read("entwurf.json")
+
+
+def entry(config, user, note, **more):
+    return {**more, "time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "user": user, "note": note, "config": config}
+
+
+def dump(value):
+    return json.dumps(value, ensure_ascii=False, indent=1) + "\n"
+
+
+def generate(config, version):
+    write(path(MUSIC), render_music([config, *(v["config"] for v in versions())]))
+    write(path(SIP), render_sip(config, passwords()), 0o600)
+    write(path(DIALPLAN), render_dialplan(config, version))
+
+
+def store(new):
+    """Merkt sich eine Version als aktiv und raeumt sehr alte auf."""
+    write(path("versionen", f"{new['version']}.json"), dump(new))
+    write(path("aktiv.json"), dump(new))
+    for number in numbers()[KEEP:]:
+        os.unlink(path("versionen", f"{number}.json"))
+
+
+def start():
+    os.makedirs(path("versionen"), exist_ok=True)
+    current = active()
+    if not current:
+        older = versions()
+        if older:
+            print("kerberos: aktiv.json fehlt oder ist beschaedigt, nehme die letzte gueltige Version", file=sys.stderr)
+            current = older[0]
+            write(path("aktiv.json"), dump(current))
+        else:
+            current = entry(DEFAULT, "", "Grundeinrichtung", version=(numbers() or [0])[0] + 1)
+            store(current)
+    for text in problems(current["config"], passwords()):
+        print(f"kerberos: Warnung: {text}", file=sys.stderr)
+    generate(current["config"], current["version"])
+    print(f"kerberos: Einrichtung Version {current['version']} erzeugt", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    os.umask(0o022)
+    start()

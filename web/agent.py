@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Helfer der Weboberflaeche mit den Rechten von Asterisk.
+
+Der Webprozess laeuft als eigener Benutzer ohne Zugriff auf Asterisk und
+pjsip.conf. Er kann diesen Helfer nur um die hier festgelegten Dinge bitten,
+alle Angaben werden noch einmal geprueft.
+"""
+import base64
+import json
+import os
+import re
+import secrets
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+
+import anlage
+import ansagen
+import benutzer
+import lists
+import post
+
+SOCKET = os.environ.get("AGENT_SOCKET", "/run/web-agent/agent.sock")
+RECORDINGS = os.environ.get("RECORDINGS_DIR", "/opt/asterisk/recordings")
+ASTERISK = os.environ.get("ASTERISK_CLI", "asterisk").split()
+MAX_REQUEST = ansagen.MAX_WAV * 4 // 3 + 64 * 1024  # eine Ansage in Base64
+AUDIT = os.environ.get("AUDIT_FILE", "/var/log/asterisk/kerberos-audit.log")
+AUDIT_BYTES, AUDIT_FILES = 5 * 1024 * 1024, 5
+AUDIT_LOCK = threading.Lock()
+AUDIT_EVENTS = {"login", "login-password", "login-totp", "login-locked", "logout", "logout-all", "list-change",
+                "lists-export", "recording-open", "recording-delete", "live-listen",
+                "config-draft", "config-discard", "config-publish", "config-export", "code",
+                "sound-add", "sound-edit", "sound-delete", "mail-save", "mail-test",
+                "user-invite", "user-join", "user-role", "user-remove"}
+AUDIT_FIELDS = {"event", "success", "client", "user", "session", "agent", "file", "call", "removed", "added", "version", "target"}
+CONFIG_LOCK, REGISTER_SECONDS = threading.Lock(), 20
+COMMANDS = {
+    "registrations": "pjsip show registrations",
+    "contacts": "pjsip show contacts",
+    "channels": "core show channels concise",
+    "endpoint": "pjsip show endpoint fritzbox_endpoint",
+    "channelstats": "pjsip show channelstats",
+    "version": "core show version",
+    "uptime": "core show uptime seconds",
+}
+
+
+def ask(request):
+    if request["ask"] == "passwords":
+        return sorted(anlage.passwords())  # nur die Kennzeichen
+    command = COMMANDS.get(request["ask"])
+    if request["ask"] == "channel" and re.fullmatch(r"PJSIP/[\w-]{1,80}", request["name"]):
+        command = f"core show channel {request['name']}"
+    if not command:
+        raise ValueError("unbekannte Abfrage")
+    return run(command)
+
+
+def run(command):
+    done = subprocess.run([*ASTERISK, "-rx", command], capture_output=True, text=True, timeout=5,
+                          stdin=subprocess.DEVNULL, errors="replace")
+    return re.sub(r"\x1b\[[0-9;]*m", "", done.stdout) if done.returncode == 0 else ""
+
+
+def save(request):
+    data = {}
+    for key in lists.LISTS:
+        entries = request["save"][key]
+        for number, name in entries.items():
+            if lists.normalize(number) != number or not name or lists.clean_name(name) != name:
+                raise ValueError("ungueltiger Eintrag")
+        data[key] = entries
+    lists.save(data)
+    return True
+
+
+def delete(request):
+    name = request["delete"]
+    if name != os.path.basename(name) or not re.search(r"\.wav(16)?$", name, re.IGNORECASE):
+        raise ValueError("ungueltiger Dateiname")
+    os.unlink(os.path.join(RECORDINGS, name))
+    try:
+        os.unlink(os.path.join(RECORDINGS, "stimme", name))
+    except FileNotFoundError:
+        pass
+    return True
+
+
+def audit(request):
+    """Haengt an das Sicherheitsprotokoll an. Der Webprozess kann es lesen, aber nichts daran aendern."""
+    entry = request["audit"]
+    if entry.get("event") not in AUDIT_EVENTS or not entry.keys() <= AUDIT_FIELDS or not all(isinstance(v, (str, bool)) for v in entry.values()):
+        raise ValueError("ungueltiger Protokolleintrag")
+    line = json.dumps({"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), **entry}, ensure_ascii=False)  # Uhrzeit immer von hier
+    if len(line) > 4000:
+        raise ValueError("Protokolleintrag zu lang")
+    with AUDIT_LOCK:
+        if os.path.exists(AUDIT) and os.path.getsize(AUDIT) > AUDIT_BYTES:
+            for number in range(AUDIT_FILES - 1, 0, -1):
+                older = AUDIT if number == 1 else f"{AUDIT}.{number - 1}"
+                if os.path.exists(older):
+                    os.replace(older, f"{AUDIT}.{number}")
+        with open(AUDIT, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    return True
+
+
+def config(request):
+    """Entwurf ablegen, verwerfen, veroeffentlichen. stamp ist der Stand, den der Benutzer gesehen hat."""
+    action, user, note = request["config"], request.get("user", ""), request.get("note", "")
+    if not all(isinstance(v, str) and len(v) <= 200 and (v.isprintable() or not v) for v in (user, note)):
+        raise ValueError("ungueltige Angaben")
+    with CONFIG_LOCK:
+        draft = anlage.draft()
+        if (draft["stamp"] if draft else "") != request.get("stamp"):
+            return {"state": "changed"}
+        target = anlage.path("entwurf.json")
+        if action == "draft":
+            value, new_passwords = request["value"], request.get("passwords", {})
+            if anlage.check(value) or not all(map(anlage.password_ok, new_passwords.values())):
+                raise ValueError("ungueltiger Aufbau")
+            for line in value["lines"]:
+                if str(line["id"]) in new_passwords:
+                    line["password"] = anlage.add_password(new_passwords[str(line["id"])])
+            new = anlage.entry(value, user, note, stamp=secrets.token_hex(8))
+            anlage.write(target, anlage.dump(new))
+            anlage.forget_passwords()
+            return {"state": "ok"}
+        if action == "discard":
+            if draft:
+                os.unlink(target)
+                anlage.forget_passwords()
+            return {"state": "ok"}
+        if action == "publish" and draft:
+            return publish(draft, user, target)
+    raise ValueError("unbekannte Aktion")
+
+
+def sound(request):
+    """Eigene Ansagen anlegen, umbenennen, loeschen."""
+    action, name = request["sound"], request.get("name")
+    with CONFIG_LOCK:
+        if action == "add":
+            return ansagen.add(request["kind"], request["label"], request["text"], str(request["user"])[:60], base64.b64decode(request["audio"], validate=True), run, request.get("set"))
+        if action == "edit" and name in anlage.available():
+            ansagen.remember(name, request["label"], request["text"])
+            return True
+        if action == "delete":
+            ansagen.delete(name)
+            return True
+    raise ValueError("unbekannte Aktion")
+
+
+def mail(request):
+    """Einstellungen fuer den Versand speichern oder ausprobieren."""
+    if request["mail"] == "save":
+        post.save(request["value"], request.get("password", ""))
+        return True
+    if request["mail"] == "test":
+        return post.test()
+    raise ValueError("unbekannte Aktion")
+
+
+def users(request):
+    action, name = request["users"], request.get("name")
+    with CONFIG_LOCK:
+        if action == "invite":
+            benutzer.invite(name, request["role"], request["totp"], request["token"])
+        elif action == "join":
+            benutzer.accept(request["token"], request["password"])
+        elif action == "role":
+            benutzer.change(name, request["role"])
+        elif action == "remove":
+            benutzer.remove(name)
+        else:
+            raise ValueError("unbekannte Aktion")
+    return True
+
+
+def loaded(text, version):
+    """Asterisk uebernimmt auch Unsinn ohne Fehlermeldung, deshalb nachsehen."""
+    contexts = re.findall(r"(?m)^\[([\w-]+)\]$", text)
+    for routine, app in (("nachricht", "Record"), ("aufzeichnen", "MixMonitor")):
+        # Fehlt das Modul, legt Asterisk an dieser Stelle einfach auf
+        if f"Gosub({routine}," in text and app not in run(f"core show application {app}"):
+            print(f"web-agent: {app} fehlt in Asterisk, der Ablauf ginge nicht. Ist das Image neu gebaut?", file=sys.stderr, flush=True)
+            return False
+    return (re.search(rf"(?m)^\s*KERBEROS_VERSION={version}\s*$", run("dialplan show globals")) is not None
+            and all(f"[ Context '{name}' " in run(f"dialplan show {name}") for name in contexts))
+
+
+def registered():
+    """Nummern der angemeldeten Anschluesse."""
+    return {int(m[1] or 1) for m in re.finditer(r"(?m)^\s*fritzbox(\d?)/\S+\s+\S+\s+Registered\b", run("pjsip show registrations"))}
+
+
+def missing_lines(before, config, had):
+    """Wartet auf die Anmeldung. Liefert neue, geaenderte oder vorher angemeldete Anschluesse, denen sie fehlt."""
+    login = lambda c: {line["id"]: (c["fritzbox"], line["user"], line["password"]) for line in c["lines"]}
+    old, new = login(before), login(config)
+    wanted = {number for number, value in new.items() if old.get(number) != value or number in had}
+    until = time.monotonic() + REGISTER_SECONDS
+    while time.monotonic() < until:
+        time.sleep(1)
+        if wanted <= registered():
+            return []
+    fine = registered()
+    return [anlage.line_title(line) for line in config["lines"] if line["id"] in wanted - fine]
+
+
+def publish(draft, user, target):
+    if anlage.problems(draft["config"], anlage.passwords()):
+        raise ValueError("Entwurf hat Maengel")
+    before = anlage.active()
+    count = re.search(r"(\d+) active channel", run("core show channels count"))
+    if not before or not count:
+        return {"state": "down"}
+    if int(count[1]):  # ein laufender Anruf landete sonst mitten im neuen Ablauf
+        return {"state": "busy"}
+    version = max([before["version"], *anlage.numbers()]) + 1
+
+    # Nur Zugangsdaten zaehlen, bei einem neuen Namen muss sich nichts neu anmelden
+    access = lambda c: (c["fritzbox"], [(line["id"], line["user"], line["password"]) for line in c["lines"]])
+    new_access, had, missing = access(draft["config"]) != access(before["config"]), registered(), []
+
+    def apply(config, number):
+        anlage.generate(config, number)
+        if new_access:
+            run("module reload res_pjsip.so")
+        run("moh reload")
+        run("dialplan reload")
+        return loaded(anlage.render_dialplan(config, number), number)
+
+    try:
+        fine = apply(draft["config"], version)
+        if fine and new_access:
+            missing = missing_lines(before["config"], draft["config"], had)
+            fine = not missing
+        if fine:
+            anlage.store(anlage.entry(draft["config"], user, draft["note"], version=version))
+    except Exception as err:
+        print(f"web-agent: Veroeffentlichen fehlgeschlagen: {type(err).__name__}: {err}", file=sys.stderr, flush=True)
+        fine = False
+    if not fine:
+        # aktiv.json kann schon ersetzt sein, wenn erst danach etwas schiefging
+        anlage.write(anlage.path("aktiv.json"), anlage.dump(before))
+        if os.path.exists(anlage.path("versionen", f"{version}.json")):
+            os.unlink(anlage.path("versionen", f"{version}.json"))
+        return {"state": "failed", "missing": missing, "restored": apply(before["config"], before["version"])}
+    os.unlink(target)
+    anlage.forget_passwords()
+    return {"state": "ok", "version": version}
+
+
+class Handler(socketserver.StreamRequestHandler):
+    timeout = 10
+
+    def handle(self):
+        try:
+            request = json.loads(self.rfile.readline(MAX_REQUEST))
+            action = next(f for key, f in (("ask", ask), ("save", save), ("delete", delete), ("audit", audit), ("config", config), ("sound", sound), ("mail", mail), ("users", users)) if key in request)
+            answer = {"result": action(request)}
+        except Exception as err:  # jede Stoerung wird gemeldet, der Helfer laeuft weiter
+            print(f"web-agent: abgelehnt oder fehlgeschlagen: {type(err).__name__}: {err}", file=sys.stderr, flush=True)
+            answer = {"error": type(err).__name__}
+        self.wfile.write(json.dumps(answer).encode() + b"\n")
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+if __name__ == "__main__":
+    if os.path.exists(SOCKET):
+        os.unlink(SOCKET)
+    os.umask(0o117)  # Socket nur fuer Eigentuemer und Gruppe
+    with Server(SOCKET, Handler) as server:
+        os.umask(0o022)
+        print("web-agent: bereit", file=sys.stderr, flush=True)
+        threading.Thread(target=post.watch, daemon=True).start()
+        server.serve_forever()
