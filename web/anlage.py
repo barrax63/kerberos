@@ -27,7 +27,7 @@ SOUNDS = os.environ.get("SOUNDS_DIR", "/var/lib/asterisk/sounds/de")
 # Eingebunden von extensions.conf, musiconhold.conf und pjsip.conf
 DIALPLAN, MUSIC, SIP = "ablaeufe.conf", "musik.conf", "anschluesse.conf"
 MAX_LINES = 5
-SCHEMA, KEEP, MAX_BYTES = 6, 50, 200 * 1024
+SCHEMA, KEEP, MAX_BYTES = 7, 50, 200 * 1024
 ROUTES = {"whitelist": "Whitelist", "blacklist": "Blacklist", "unbekannt": "Alle anderen"}
 NOTICES = re.compile(r"record-warning|hinweis-[0-9a-f]{8}")  # Ansagen, die auf die Aufzeichnung hinweisen, siehe ansagen.py
 MIXES, MAX_CLASSES = 12, 600  # so viele Mischungen je Wiedergabeliste, so viele insgesamt (auch fuer alte Anrufe)
@@ -52,14 +52,16 @@ DEFAULT = {
 
 STEPS = {
     "say": {"sounds"}, "pause": {"seconds"}, "ring": {"phones", "seconds", "list", "busy"}, "record": set(), "voicemail": {"seconds"},
-    "menu": {"sound", "invalid", "seconds", "tries", "fallback", "keys"},
+    "menu": {"sound", "seconds", "tries", "fallback", "keys", "none", "wrong"},
     "play": {"list", "amount", "count"}, "repeat": {"times", "steps"}, "back": set(),
+    "switch": {"by", "ways", "else"}, "flow": {"flow"}, "hangup": set(),
 }
 
 
 def inner(step):
     """Alle Listen von Bausteinen, die in einem Baustein stecken."""
-    return [step.get("steps", []), step.get("busy", []), *step.get("keys", {}).values()]
+    return [step.get("steps", []), step.get("busy", []), *step.get("keys", {}).values(), step.get("none", []), step.get("wrong", []),
+            *(way["steps"] for way in step.get("ways", [])), step.get("else", [])]
 
 
 def every_step(flow):
@@ -213,6 +215,7 @@ def structure(config, sounds):
         if not matches(r"\*\*[1-689][0-9]{0,2}", phone["number"]):
             problems.append(f"{phone['name']}: Nur interne Nummern wie **610 sind erlaubt, keine Kurzwahlen (**7…).")
     problems += lists_problems(config)
+    problems += times_problems(config)
     lists = {entry["id"] for entry in config["lists"]}
     used = {s for entry in config["lists"] for s in list_sounds(entry)}
     known = {phone["id"] for phone in phones}
@@ -223,7 +226,8 @@ def structure(config, sounds):
         need(matches(ID, flow["id"]) and flow["id"] not in ids and name_ok(flow["name"]), "Ablauf: Name ungültig oder doppelt.")
         need(whole(flow["limit"], 0, 3600), "Ablauf: Höchstdauer ungültig.")
         ids.add(flow["id"])
-        seen, fresh = {"count": 0, "lists": lists, "record": False}, {"warned": False, "record": False, "said": False, "menu": False, "ending": False}
+        seen, fresh = {"count": 0, "lists": lists, "record": False, "flows": {f.get("id") for f in flows if isinstance(f, dict) and isinstance(f.get("id"), str)},
+                       "time": {t["id"] for t in config["times"]}, "line": {str(line["id"]) for line in config["lines"]}, "list": set(ROUTES)}, {"warned": False, "record": False, "said": False, "menu": False, "ending": False}
         walk(flow, flow["steps"], known, problems, used, seen, dict(fresh), 0, False)
         need(isinstance(flow["end"], list), "Ablauf: Aufbau ungültig.")
         if flow["end"]:
@@ -231,7 +235,7 @@ def structure(config, sounds):
             walk(flow, flow["end"], known, problems, used, seen, {**fresh, "record": seen["record"], "ending": True}, 0, False)
         if flow["limit"] and flow["limit"] < 30:
             problems.append(f"{flow['name']}: Die Höchstdauer muss mindestens 30 Sekunden sein.")
-    problems += times_problems(config)
+    problems += circles(flows)
     times, lines, routes = {t["id"] for t in config["times"]}, {str(line["id"]) for line in config["lines"]}, config["routes"]
     need(isinstance(routes, dict) and "default" in routes and routes.keys() <= lines | {"default"}, "Zuordnung: Anschluss fehlt.")
     for rule in routes.values():
@@ -244,6 +248,21 @@ def structure(config, sounds):
     return list(dict.fromkeys(problems))
 
 
+def circles(flows):
+    """Spruenge im Kreis: Jeder Ablauf beginnt seine Hoechstdauer neu, so ein Anruf endete nie."""
+    jumps = {flow["id"]: {s["flow"] for s in every_step(flow) if s["type"] == "flow"} for flow in flows}
+    found = []
+    for flow in flows:
+        reached, waiting = set(), set(jumps[flow["id"]])
+        while waiting:
+            target = waiting.pop()
+            reached.add(target)
+            waiting |= jumps[target] - reached
+        if flow["id"] in reached:
+            found.append(f"{flow['name']}: Dieser Ablauf springt über andere wieder zu sich selbst.")
+    return found
+
+
 def endless(title, flow, state, last, problems):
     if not last:
         problems.append(f"{title}: Nach etwas Endlosem kommt nichts mehr, es muss am Ende stehen und darf nicht wiederholt werden.")
@@ -254,7 +273,8 @@ def endless(title, flow, state, last, problems):
 
 
 def walk(flow, steps, phones, problems, used, seen, state, depth, looped):
-    title = flow["name"]
+    """Liefert True, wenn es nach dieser Liste nicht weitergeht."""
+    title, ended = flow["name"], False
     need(isinstance(steps, list) and depth <= MAX_DEPTH, f"{title}: Aufbau ungültig.")
     if not steps:
         problems.append(f"{title}: Ein Abschnitt ist leer.")
@@ -265,6 +285,8 @@ def walk(flow, steps, phones, problems, used, seen, state, depth, looped):
         need(isinstance(kind, str) and kind in STEPS, f"{title}: unbekannter Baustein.")
         fields(step, STEPS[kind] | {"type"}, title)
         last = index == len(steps) - 1
+        if ended and steps[index - 1]["type"] in ("hangup", "flow", "switch"):
+            problems.append(f"{title}: Ein Baustein steht hinter einem, nach dem nichts mehr kommt.")
         sound = lambda v: need(matches(SOUND, v), f"{title}: Ansage ungültig oder nicht ausgewählt.") or used.add(v)
         if kind == "say":
             need(isinstance(step["sounds"], list) and 0 < len(step["sounds"]) <= 20, f"{title}: Ansage fehlt.")
@@ -296,36 +318,68 @@ def walk(flow, steps, phones, problems, used, seen, state, depth, looped):
             used.add("beep")
             if not state["said"]:
                 problems.append(f"{title}: Vor der Voicemail muss eine Ansage laufen.")
-            if state["record"] or looped:
-                problems.append(f"{title}: Ein Anruf kann nur einmal aufgezeichnet werden.")
+            if looped:
+                problems.append(f"{title}: Eine Voicemail darf nicht wiederholt werden.")
             state["record"] = seen["record"] = True
+        elif kind == "switch":
+            need(step["by"] in ("time", "list", "line", "random") and isinstance(step["ways"], list) and 0 < len(step["ways"]) <= 12, f"{title}: Weiche ungültig.")
+            states, chosen, total = [], [], 0
+            for way in step["ways"]:
+                fields(way, {"when", "steps"}, f"{title}, Weiche")
+                if step["by"] == "random":
+                    need(whole(way["when"], 1, 100), f"{title}: Ein Anteil liegt zwischen 1 und 100 Prozent.")
+                    total += way["when"]
+                else:
+                    need(isinstance(way["when"], str) and way["when"] in seen[step["by"]] and way["when"] not in chosen, f"{title}: Bei einer Weiche fehlt die Auswahl, oder sie ist doppelt.")
+                    chosen.append(way["when"])
+            if total > 100:
+                problems.append(f"{title}: Die Anteile der Weiche ergeben zusammen mehr als 100 Prozent.")
+            for steps_ in (*(way["steps"] for way in step["ways"]), step["else"]):
+                need(isinstance(steps_, list), f"{title}: Aufbau ungültig.")
+                branch = dict(state)
+                # Ein leerer Weg geht einfach beim naechsten Baustein weiter
+                if not steps_ or not walk(flow, steps_, phones, problems, used, seen, branch, depth + 1, looped):
+                    states.append(branch)
+            ended = not states
+            for branch_key, join in (("warned", all), ("said", all), ("record", any)):
+                state[branch_key] = join(s[branch_key] for s in states)
+        elif kind == "flow":
+            need(isinstance(step["flow"], str) and step["flow"] in seen["flows"], f"{title}: Der Ablauf, zu dem es gehen soll, fehlt.")
+            ended = True
+        elif kind == "hangup":
+            ended = True
         elif kind == "back":
             if not state["menu"] or looped or not last:
                 problems.append(f"{title}: Zurück zum Menü geht nur am Ende einer Taste.")
             if not flow["limit"] or state["ending"]:
                 problems.append(f"{title}: Zurück zum Menü braucht eine Höchstdauer, sonst endet der Anruf nie.")
+            ended = True
         elif kind == "play":
             need(isinstance(step["list"], str) and step["list"] in seen["lists"], f"{title}: Bitte eine Wiedergabeliste auswählen.")
             need(step["amount"] in ("pieces", "minutes", "endless") and whole(step["count"], 1, 100), f"{title}: Abspielen ungültig.")
             if step["amount"] == "endless":
                 endless(title, flow, state, last and not looped, problems)
+                ended = True
         elif kind == "repeat":
             need(whole(step["times"], 0, 50), f"{title}: Wiederholung ungültig.")
-            walk(flow, step["steps"], phones, problems, used, seen, state, depth + 1, True)
+            if walk(flow, step["steps"], phones, problems, used, seen, state, depth + 1, True):
+                problems.append(f"{title}: Was wiederholt wird, darf den Anruf nicht beenden oder woanders hinführen.")
             if step["times"] == 0:
                 endless(title, flow, state, last, problems)
                 # Sonst raste die Schleife im Kreis, sobald eine Datei fehlt
                 if not any(s["type"] == "play" or s["type"] == "pause" and s["seconds"] >= 1 for s in step["steps"]):
                     problems.append(f"{title}: Eine endlose Wiederholung braucht eine Wiedergabeliste oder eine Pause ab einer Sekunde.")
         elif kind == "menu":
-            sound(step["sound"]), sound(step["invalid"])
+            sound(step["sound"])
             need(whole(step["seconds"], 1, 30) and whole(step["tries"], 1, 10), f"{title}: Menü ungültig.")
             need(isinstance(step["keys"], dict) and step["keys"] and all(matches(r"[0-9*#]", k) for k in step["keys"]), f"{title}: Tasten ungültig.")
-            need(isinstance(step["fallback"], str) and step["fallback"] in step["keys"], f"{title}: Im Menü fehlt, was ohne Taste passiert.")
+            need(isinstance(step["fallback"], str) and step["fallback"] in {"", *step["keys"]} and isinstance(step["none"], list) and isinstance(step["wrong"], list), f"{title}: Im Menü fehlt, was ohne Taste passiert.")
             if not last or looped:
                 problems.append(f"{title}: Ein Menü muss am Ende stehen und darf nicht wiederholt werden.")
-            for branch in step["keys"].values():
+            ended = True
+            for branch in (*step["keys"].values(), *(b for b in (step["none"], step["wrong"]) if b)):
                 walk(flow, branch, phones, problems, used, seen, {**state, "menu": True}, depth + 1, False)
+    return ended
 
 
 def step_sounds(flow):
@@ -333,7 +387,7 @@ def step_sounds(flow):
         if step["type"] == "say":
             yield from step["sounds"]
         elif step["type"] == "menu":
-            yield from (step["sound"], step["invalid"])
+            yield step["sound"]
 
 
 def sounds_of(config):
@@ -354,24 +408,36 @@ def available():
 def unannounced(flow):
     """Voicemail ohne Hinweis seit dem letzten Klingeln. Gehoert nicht in check(): Eine aeltere Version,
     die schon laeuft, soll gueltig bleiben, nur neu veroeffentlichen laesst sie sich so nicht."""
+    class Missing(Exception):
+        pass
+
     def walk(steps, told):
+        """Ob der Hinweis danach gilt. Endet der Weg vorher, ist nichts mehr zu beanstanden."""
         for step in steps:
-            if step["type"] == "say":
+            kind = step["type"]
+            if kind == "say":
                 told = told or any(NOTICES.fullmatch(s) for s in step["sounds"])
-            elif step["type"] == "ring":
+            elif kind == "ring":
                 told = False
-                if walk(step["busy"], False) is None:
-                    return None
-            elif step["type"] == "voicemail" and not told:
-                return None
-            elif step["type"] == "repeat":
+                walk(step["busy"], False)
+            elif kind == "voicemail" and not told:
+                raise Missing
+            elif kind == "repeat":
                 told = walk(step["steps"], told)
-            elif step["type"] == "menu" and any(walk(branch, told) is None for branch in step["keys"].values()):
-                return None
-            if told is None:
-                return None
+            elif kind == "menu":
+                for branch in inner(step):
+                    walk(branch, told)
+                return True
+            elif kind == "switch":
+                told = all([walk(branch, told) for branch in (*(way["steps"] for way in step["ways"]), step["else"])])
+            elif kind in ("flow", "hangup", "back"):
+                return True
         return told
-    return walk(flow["steps"], False) is None or walk(flow["end"], False) is None
+    try:
+        walk(flow["steps"], False), walk(flow["end"], False)
+    except Missing:
+        return True
+    return False
 
 
 def problems(config, known=None):
@@ -430,8 +496,24 @@ def describe(config, label=lambda name: name):
                 for key, branch in sorted(step["keys"].items()):
                     yield depth + 1, f"Taste {key}:"
                     yield from lines(branch, depth + 2)
-                yield depth + 1, f"Keine Taste nach {step['tries']} Versuchen: weiter wie Taste {step['fallback']}"
-                yield depth + 1, f"Falsche Taste: {label(step['invalid'])}, dann noch einmal"
+                if step["fallback"]:
+                    yield depth + 1, f"Keine Taste nach {step['tries']} Versuchen: weiter wie Taste {step['fallback']}"
+                else:
+                    yield depth + 1, f"Keine Taste nach {step['tries']} Versuchen:" if step["none"] else f"Keine Taste nach {step['tries']} Versuchen: auflegen"
+                    yield from lines(step["none"], depth + 2)
+                yield depth + 1, "Falsche Taste, danach das Menü noch einmal:" if step["wrong"] else "Falsche Taste: das Menü noch einmal"
+                yield from lines(step["wrong"], depth + 2)
+            elif kind == "switch":
+                yield depth, {"time": "Weiche nach Uhrzeit:", "list": "Weiche nach Liste:", "line": "Weiche nach angerufener Nummer:", "random": "Weiche nach Zufall:"}[step["by"]]
+                for way in step["ways"]:
+                    yield depth + 1, {"time": times, "list": ROUTES, "line": names}[step["by"]][way["when"]] + ":" if step["by"] != "random" else f"{way['when']} Prozent:"
+                    yield from lines(way["steps"], depth + 2) if way["steps"] else [(depth + 2, "weiter mit dem nächsten Baustein")]
+                yield depth + 1, "Sonst:"
+                yield from lines(step["else"], depth + 2) if step["else"] else [(depth + 2, "weiter mit dem nächsten Baustein")]
+            elif kind == "flow":
+                yield depth, f"Weiter mit dem Ablauf „{flows[step['flow']]['name']}“"
+            elif kind == "hangup":
+                yield depth, "Auflegen"
 
     def songs(items):
         """Die Teile eines Lieds zaehlen in der Anzeige als eines."""
@@ -455,7 +537,9 @@ def describe(config, label=lambda name: name):
                [1, ", ".join(songs(entry["items"]))],
                *([1, f"Nach jedem {'' if i['every'] == 1 else str(i['every']) + '. '}Titel, {ORDERS[i['order']]}: " + ", ".join(songs(i["items"]))] for i in entry["inserts"]))]}]
     for flow in config["flows"]:
-        body = [list(line) for line in lines(flow["steps"], 0)] + [[0, "Auflegen"]]
+        body = [list(line) for line in lines(flow["steps"], 0)]
+        if flow["steps"][-1]["type"] not in ("hangup", "flow"):
+            body.append([0, "Auflegen"])
         if flow["limit"]:
             body.append([0, f"Nach {duration(flow['limit'])}, außer im Gespräch:" if flow["end"] else f"Höchstdauer {duration(flow['limit'])}, dann auflegen"])
             body += [list(line) for line in lines(flow["end"], 1)]
@@ -596,29 +680,32 @@ def render_dialplan(config, version):
         out.append(f"KONTO={first['user']}\n")
         if first["user"] != "asterisk":
             out.append(f"\n[incoming_calls]\nexten => {first['user']},1,Goto(leitung{first['id']},1)\n")
+    jumped = {s["flow"] for flow in flows.values() for s in every_step(flow) if s["type"] == "flow"}
     for route in ROUTES:
         out.append(render_choice(config, route))
     for flow in flows.values():
         contexts, count = [], [0]
-        # Klingelt es zuerst, bleibt der Anruf bis zum Abheben kostenlos: nicht vorher annehmen
-        quiet = flow["steps"][0]["type"] == "ring" and not flow["steps"][0]["list"]
 
         def number():
             count[0] += 1
             return count[0]
 
-        def branch(name, items, limited, menu):
+        def branch(name, items, limited, menu, answered=True):
             """Eigener Kontext, an dessen Ende aufgelegt wird."""
             context = Context(name)
             contexts.append(context)
             context.exten("s", f"NoOp(ZWEIG {name})")
-            steps(context, items, limited, menu)
+            steps(context, items, limited, menu, answered)
             context.add("Hangup()")
             return name
 
-        def steps(context, items, limited, back=""):
+        def steps(context, items, limited, back="", answered=True):
             for index, step in enumerate(items):
                 kind, n = step["type"], number()
+                # Klingelt es mit Freizeichen, bleibt der Anruf bis zum Abheben kostenlos: nicht vorher annehmen
+                if not answered and not (kind in ("switch", "flow", "hangup", "repeat") or kind == "ring" and not step["list"]):
+                    context.add("Answer()")
+                    answered = True
                 if kind == "say":
                     # Direkt aufeinander folgende Ansagen in einem Aufruf, sonst fehlt eine im Ereignisprotokoll
                     if index and items[index - 1]["type"] == "say":
@@ -640,8 +727,6 @@ def render_dialplan(config, version):
                     if limited:
                         context.add("Set(TIMEOUT(absolute)=0)")  # die Hoechstdauer soll kein Gespraech beenden
                     if step["list"]:
-                        if quiet:
-                            context.add("Answer()")
                         context.add(f"Set(ABLAUF={lists[step['list']][1]}-${{RAND(1,{MIXES})}})")
                         context.add(f"Set(ENDE=$[${{EPOCH}}+{step['seconds']}])")
                         context.add(f"Dial({target},$[${{ENDE}}-${{EPOCH}}],m(${{ABLAUF}})U(telefoncodec))", f"klingeln{n}")
@@ -653,11 +738,34 @@ def render_dialplan(config, version):
                     if limited:
                         context.add('Set(TIMEOUT(absolute)=${IF($[${FRIST}>${EPOCH}]?$[${FRIST}-${EPOCH}]:1)})')
                     if step["busy"]:
-                        context.add(f'GotoIf($["${{DIALSTATUS}}"="BUSY"]?{branch(f"zweig-{flow["id"]}-{n}", step["busy"], limited, back)},s,1)')
+                        context.add(f'GotoIf($["${{DIALSTATUS}}"="BUSY"]?{branch(f"zweig-{flow["id"]}-{n}", step["busy"], limited, back, answered)},s,1)')
                 elif kind == "record":
                     context.add("Gosub(aufzeichnen,s,1)")
                 elif kind == "back":
                     context.add(f"Goto({back},s,1)")
+                elif kind == "hangup":
+                    context.add("Hangup()")
+                elif kind == "flow":
+                    context.add(f"Goto(ablauf-{step['flow']},s,1)")
+                elif kind == "switch":
+                    if step["by"] == "random":
+                        context.add("Set(ZUFALL=${RAND(1,100)})")
+                    total = 0
+                    for k, way in enumerate(step["ways"], 1):
+                        target = f"weg{n}x{k}"
+                        if step["by"] == "time":
+                            for window in windows(next(e for e in config["times"] if e["id"] == way["when"])):
+                                context.add(f"GotoIfTime({window},*,*?{target})")
+                        elif step["by"] == "random":
+                            total += way["when"]
+                            context.add(f"GotoIf($[${{ZUFALL}}<={total}]?{target})")
+                        else:
+                            context.add(f'GotoIf($["${{{"PFAD" if step["by"] == "list" else "ANSCHLUSS"}}}"="{way["when"]}"]?{target})')
+                    for k, items_ in enumerate([step["else"], *(way["steps"] for way in step["ways"])]):
+                        context.add(f"NoOp(WEICHE {k})", f"weg{n}x{k}")
+                        steps(context, items_, limited, back, answered)
+                        context.add(f"Goto(weg{n}ende)")
+                    context.add("NoOp(WEICHE zu Ende)", f"weg{n}ende")
                 elif kind == "voicemail":
                     if not index or items[index - 1]["type"] != "say":
                         context.add("Playback(beep)")
@@ -668,7 +776,7 @@ def render_dialplan(config, version):
                 elif kind == "repeat":
                     context.add(f"Set(RUNDEN{n}=0)")
                     context.add(f"Set(RUNDEN{n}=$[${{RUNDEN{n}}}+1])", f"runde{n}")
-                    steps(context, step["steps"], limited, back)
+                    steps(context, step["steps"], limited, back, answered)
                     context.add(f"GotoIf($[${{RUNDEN{n}}}<{step['times']}]?runde{n})" if step["times"] else f"Goto(runde{n})")
                 elif kind == "menu":
                     name = f"menue-{flow['id']}-{n}"
@@ -684,23 +792,30 @@ def render_dialplan(config, version):
                         menu.exten(key, "NoOp(TASTE ${EXTEN})")
                         steps(menu, inside, limited, name)
                         menu.add("Hangup()")
-                    menu.exten("ohne", f"Goto({step['fallback']},2)")  # ohne TASTE, es wurde ja keine gedrueckt
-                    menu.exten("i", f"Playback({step['invalid']})")
+                    if step["fallback"]:
+                        menu.exten("ohne", f"Goto({step['fallback']},2)")  # ohne TASTE, es wurde ja keine gedrueckt
+                    else:
+                        menu.exten("ohne", "NoOp(KEINE TASTE)")
+                        steps(menu, step["none"], limited, name)
+                        menu.add("Hangup()")
+                    menu.exten("i", "NoOp(TASTE ?)")
+                    steps(menu, step["wrong"], limited, name)
                     menu.add("Goto(s,menu)")
                     menu.exten("t", "Goto(s,menu)")
 
         entry = Context(f"ablauf-{flow['id']}")
         contexts.append(entry)
         entry.exten("s", f"NoOp(ABLAUF {flow['id']})")
-        entry.add(f"Set(WEG={flow['id']})")
+        entry.add(f'Set(WEG=${{IF($["${{WEG}}"=""]?{flow["id"]}:${{WEG}}+{flow["id"]})}})')  # nach einem Sprung mehrere
+        if flow["id"] in jumped:  # Hoechstdauer des vorigen Ablaufs gilt hier nicht
+            entry.add("Set(TIMEOUT(absolute)=0)")
+            entry.add("Set(ENDZIEL=)")
         if flow["limit"]:
             entry.add(f"Set(TIMEOUT(absolute)={flow['limit']})")
             entry.add(f"Set(FRIST=$[${{EPOCH}}+{flow['limit']}])")
             if flow["end"]:
                 entry.add(f"Set(ENDZIEL={branch(f'ende-{flow["id"]}', flow['end'], False, '')})")
-        if not quiet:
-            entry.add("Answer()")
-        steps(entry, flow["steps"], flow["limit"] > 0)
+        steps(entry, flow["steps"], flow["limit"] > 0, answered=False)
         entry.add("Hangup()")
         for context in contexts:
             out.append(f"\n[{context.name}]\ninclude => zeitlimit\n" + "\n".join(context.lines) + "\n")
@@ -801,6 +916,11 @@ def upgrade(config):
             config = free(config)
         except (KeyError, TypeError, AttributeError):  # fremde oder kaputte Datei, das meldet check()
             pass
+    if config.get("schema") == 6:
+        try:
+            config = {**config, "schema": 7, "flows": [{**f, "steps": own_ways(f["steps"]), "end": own_ways(f["end"])} for f in config["flows"]]}
+        except (KeyError, TypeError, AttributeError):
+            pass
     return config
 
 
@@ -847,6 +967,21 @@ def free(config):
     flows = [{**f, "steps": steps(f["steps"]), "end": [{"type": "say", "sounds": [config["goodbye"]]}] if f["limit"] and config["goodbye"] else []} for f in config["flows"]]
     rest = {k: v for k, v in config.items() if k not in ("pieces", "spots", "positions", "goodbye")}
     return {**rest, "schema": 6, "flows": flows, "lists": [entry for key, entry in made.items() if key in used]}
+
+
+def own_ways(steps):
+    """Schema 6: Nach einer falschen Taste gab es nur eine Ansage."""
+    out = []
+    for step in steps:
+        step = {**step}
+        for key in ("steps", "busy"):
+            if key in step:
+                step[key] = own_ways(step[key])
+        if step["type"] == "menu":
+            step["keys"] = {k: own_ways(v) for k, v in step["keys"].items()}
+            step["none"], step["wrong"] = [], [{"type": "say", "sounds": [step.pop("invalid")]}]
+        out.append(step)
+    return out
 
 
 def read(*parts):

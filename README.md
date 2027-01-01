@@ -254,8 +254,10 @@ In Kerberos under *Einrichtung*. Every flow is a list of building blocks. *Neuer
 | --- | --- |
 | Abspielen | announcements, or a playlist for a number of titles, for minutes or until the maximum length |
 | Haustelefon klingelt | rings one or more internal phones at once. The caller hears the ringing tone or a playlist. *Busy* can have its own path |
-| Menü | the caller presses a key, each key has its own blocks. *Zurück zum Menü* returns to it |
-| Voicemail | tone, then records a message |
+| Menü | the caller presses a key, each key has its own blocks, as do *no key* and *wrong key*. *Zurück zum Menü* returns to it |
+| Weiche | different paths by time of day, list, called number or chance |
+| Anderer Ablauf, Auflegen | continues with another flow; ends the call |
+| Voicemail | tone, then records a message. Ends a running recording of the call |
 | Pause | silence |
 | Wiederholen | plays its blocks several times or until the maximum length |
 | Aufzeichnen | records the call from here on |

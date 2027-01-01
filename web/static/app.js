@@ -17,7 +17,7 @@
     plus: "M12 5v14M5 12h14", edit: "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3",
     unlist: "M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16zM8.500 12h7",
     sound: "M4 10v4h3.500l5 4V6l-5 4zM16 9.500a4 4 0 0 1 0 5M18.500 7a7.500 7.500 0 0 1 0 10",
-    up: "M6 14l6-6 6 6", down: "M6 10l6 6 6-6", copy: "M9 9h11v11H9zM5 15H4V4h11v1", clock: "M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16zM12 7.500V12l3 2", menu: "M5 5h3v3H5zM10.500 5h3v3h-3zM16 5h3v3h-3zM5 10.500h3v3H5zM10.500 10.500h3v3h-3zM16 10.500h3v3h-3zM10.500 16h3v3h-3z", repeat: "M5 11V9a3 3 0 0 1 3-3h10M15 3l3 3-3 3M19 13v2a3 3 0 0 1-3 3H6M9 21l-3-3 3-3", music: "M9 18V6l10-2v12M9 18a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0zM19 16a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0z",
+    fork: "M12 21v-7M12 14c0-4-6-3-6-9M12 14c0-4 6-3 6-9M3.500 7.500L6 5l2.500 2.500M15.500 7.500L18 5l2.500 2.500", jump: "M4 12h13M12 6.500l5.500 5.500-5.500 5.500M20.500 5v14", hangup: "M4 14.500c4.500-4.500 11.500-4.500 16 0l-2.200 2.700-3.300-1.500v-2.400a10 10 0 0 0-5 0v2.400l-3.300 1.500z", up: "M6 14l6-6 6 6", down: "M6 10l6 6 6-6", copy: "M9 9h11v11H9zM5 15H4V4h11v1", clock: "M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16zM12 7.500V12l3 2", menu: "M5 5h3v3H5zM10.500 5h3v3h-3zM16 5h3v3h-3zM5 10.500h3v3H5zM10.500 10.500h3v3h-3zM16 10.500h3v3h-3zM10.500 16h3v3h-3z", repeat: "M5 11V9a3 3 0 0 1 3-3h10M15 3l3 3-3 3M19 13v2a3 3 0 0 1-3 3H6M9 21l-3-3 3-3", music: "M9 18V6l10-2v12M9 18a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0zM19 16a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0z",
     setup: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500v5M9 14.500v5", upload: "M12 15.500V4.500M7.500 9L12 4.500 16.500 9M5 20h14", undo: "M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10H8",
     trash: "M4 7h16M9 7V4h6v3M6.500 7l1 13h9l1-13M10 11v5M14 11v5",
     check: "M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4",
@@ -78,8 +78,9 @@
   const callUrl = (call) => `/calls/${call.id}`;
   // Angerufener Anschluss: Name aus der .env, sonst die laufende Nummer, sobald es mehrere gibt
   const lineName = (n) => !n ? "" : state?.lines[n] || (Object.keys(state?.lines || {}).length || n > 1 ? `Anschluss ${n}` : "");
+  const passed = (flows) => flows.length === 1 ? flows[0] : { name: flows.map((f) => f.name).join(" → "), ring: flows.some((f) => f.ring), voicemail: flows.some((f) => f.voicemail) };
   // Der Ablauf, den der Anrufer erlebt hat. Aeltere Anrufe haben keinen vermerkt, damals hing er an der Liste
-  const flowOf = (call) => call.flow ? state?.flows[call.flow] || { name: call.flow } : { whitelist: { name: "Direkt durch", ring: true }, blacklist: { name: "Hotline" } }[call.path] || { name: "Warteschleife", ring: true };
+  const flowOf = (call) => call.flow ? passed(call.flow.split("+").map((id) => state?.flows[id] || { name: id })) : { whitelist: { name: "Direkt durch", ring: true }, blacklist: { name: "Hotline" } }[call.path] || { name: "Warteschleife", ring: true };
   const isHotline = (call) => !flowOf(call).ring && !flowOf(call).voicemail;
   const matches = (...texts) => {
     const q = query.trim().toLowerCase(), digits = q.replace(/[\s/()-]/g, "");
@@ -231,7 +232,7 @@
   // Die Aufnahme beginnt nach Begruessung und Hinweis, aber immer waehrend des Anrufs
   function recordingOf(call) {
     const during = state.recordings.filter((r) => r.number === call.number && (call.number || r.file.startsWith("-")) && r.start > call.start - 3 && r.start <= call.start + call.seconds + 2);
-    return during.sort((a, b) => a.start - b.start)[0] || null;
+    return during.sort((a, b) => (b.voicemail || false) - (a.voicemail || false) || a.start - b.start)[0] || null; // die Voicemail zuerst
   }
   // Die Plakette zeigt die Liste zum Zeitpunkt des Anrufs. Hat sich seitdem etwas geaendert, steht es darunter.
   function memberCell(call, known) {
@@ -431,7 +432,7 @@
         ["Rufnummer", pretty(call.number)], ["Datum", start.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long", year: "numeric" })], ["Uhrzeit", live ? `Seit ${start.toLocaleTimeString("de-DE")}` : `${start.toLocaleTimeString("de-DE")} bis ${clockAt(call.start, call.seconds)}`],
         ["Angerufen", lineName(call.line)], ["Liste", NAMES[call.path]], ["Ablauf", flowOf(call).name], ["Ergebnis", live ? "" : text], ["Codec Anrufer", call.codecs[0].toUpperCase() || "Unbekannt"], ["Codec Haustelefon", call.codecs[1].toUpperCase() || "Nicht verbunden"],
         ["Verlust Haustelefon", phoneQ && loss(phoneQ) !== null ? `${loss(phoneQ).toLocaleString("de-DE")} %` : ""], ["Jitter Haustelefon", phoneQ ? unit(phoneQ.jitter, "ms") : ""],
-        ["Aufzeichnung", flow?.record ? live ? "Läuft" : flow.record.exists ? "Vorhanden" : "Gelöscht" : "Nicht aufgezeichnet"], ["Kennung", call.id]]));
+        ["Aufzeichnung", flow?.record ? live ? "Läuft" : flow.record.exists ? "Vorhanden" : "Gelöscht" : "Nicht aufgezeichnet"], ["Davor", flow?.record?.before ? "Ebenfalls aufgezeichnet, siehe Aufnahmen" : ""], ["Kennung", call.id]]));
       if (!flow) { root.append(h("div", { class: "detail" }, h("section", { class: "panel" }, empty("Zu diesem Anruf gibt es keinen aufgezeichneten Ablauf mehr.")), info)); return; }
 
       const voice = speaking(flow), items = [];
@@ -639,7 +640,10 @@
         return saveDraft(config, noteOr(phone ? "Haustelefon geändert" : "Haustelefon hinzugefügt"));
       }, { label: "Als Entwurf speichern" });
     }
-    const drop = (key, item, note) => { const config = now(); config[key] = config[key].filter((x) => x.id !== item.id);
+    const drop = (key, item, note) => { const config = now();
+      const by = { lines: "line", times: "time" }[key], users = by ? usedIn(config, (s) => s.type === "switch" && s.by === by && s.ways.some((w) => w.when === String(item.id))) : [];
+      if (users.length) return toast(`Wird noch in einer Weiche benutzt: ${users.join(", ")}.`);
+       config[key] = config[key].filter((x) => x.id !== item.id);
       if (key === "lines") delete config.routes[item.id];
       if (key === "times") for (const rule of Object.values(config.routes)) for (const choice of Object.values(rule)) delete choice[item.id];
       saveDraft(config, noteOr(note)).catch((err) => toast(err.message)); };
@@ -700,6 +704,7 @@
     const newFlow = () => { if (editing) return toast("Bitte erst den offenen Ablauf speichern oder schließen."); open({ id: newId(), name: freeName("Neuer Ablauf"), limit: 0, end: [], steps: [{ type: "pause", seconds: 1 }, ...(speech().length ? [{ type: "say", sounds: [firstSpeech()] }] : [])] }, true); };
     function dropFlow(id) {
       const config = now(), flow = config.flows.find((f) => f.id === id), users = Object.entries(config.routes).filter(([, rule]) => Object.values(rule).some((choice) => Object.values(choice).includes(id))).map(([key]) => ruleName(config, key));
+      users.push(...usedIn({ flows: config.flows.filter((f) => f.id !== id) }, (s) => s.type === "flow" && s.flow === id));
       if (users.length) return toast(`„${flow.name}“ wird noch benutzt: ${users.join(", ")}. Bitte dort zuerst einen anderen Ablauf wählen.`);
       config.flows = config.flows.filter((f) => f.id !== id); saveDraft(config, noteOr(`Ablauf „${flow.name}“ gelöscht`.slice(0, 60))).catch((err) => toast(err.message));
     }
@@ -708,11 +713,14 @@
     const STEPS = {
       say: ["Abspielen", "sound", "Ansagen oder eine Wiedergabeliste mit Musik und Spots", () => ({ sounds: [firstSpeech()] })],
       ring: ["Haustelefon klingelt", "calls", "Ruft Telefone im Haus an, bis jemand abhebt", (c) => ({ phones: c.phones.slice(0, 1).map((p) => p.id), seconds: 60, list: "", busy: [] })],
-      menu: ["Menü", "menu", "Der Anrufer wählt mit einer Taste, wie es weitergeht", () => ({ sound: firstSpeech(), invalid: firstSpeech(), seconds: 5, tries: 3, fallback: "1", keys: { 1: [{ type: "say", sounds: [firstSpeech()] }] } })],
+      menu: ["Menü", "menu", "Der Anrufer wählt mit einer Taste, wie es weitergeht", () => ({ sound: firstSpeech(), seconds: 5, tries: 3, fallback: "", keys: { 1: [{ type: "say", sounds: [firstSpeech()] }] }, none: [], wrong: [] })],
       voicemail: ["Voicemail", "mic", "Signalton, dann nimmt sie eine Nachricht auf", () => ({ seconds: 180 })],
       pause: ["Pause", "clock", "Stille", () => ({ seconds: 1 })],
       repeat: ["Wiederholen", "repeat", "Spielt die Bausteine darin mehrmals", () => ({ times: 3, steps: [{ type: "say", sounds: [firstSpeech()] }] })],
       record: ["Aufzeichnen", "mic", "Zeichnet den Anruf ab hier auf, nur nach einem Hinweis", () => ({})],
+      switch: ["Weiche", "fork", "Verschiedene Wege nach Uhrzeit, Liste, Nummer oder Zufall", () => ({ by: "random", ways: [{ when: 50, steps: [] }], else: [] })],
+      flow: ["Anderer Ablauf", "jump", "Weiter mit einem anderen Ablauf", (c) => ({ flow: c.flows.find((f) => f.id !== editing.flow.id)?.id || "" })],
+      hangup: ["Auflegen", "hangup", "Beendet den Anruf an dieser Stelle", () => ({})],
       back: ["Zurück zum Menü", "undo", "Nur am Ende einer Taste", () => ({})],
     };
     const kindOfStep = (step) => STEPS[step.type === "play" ? "say" : step.type];
@@ -740,6 +748,7 @@
       const number = (label, object, key, min, max, step = 1) => h("label", {}, label, h("input", { type: "number", min, max, step, required: true, value: object[key], oninput: (e) => { object[key] = e.target.value === "" ? null : Number(e.target.value); changed(); } }));
       const check = (label, on, set) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: on, onchange: (e) => { set(e.target.checked); rebuild(); } }), label);
       const LISTS = config.lists.map((l) => [l.id, l.name]);
+      const CHOICES = { time: config.times.map((x) => [x.id, x.name]), list: Object.entries(CALLERS), line: config.lines.map((l) => [String(l.id), l.name || `Anschluss ${l.id}`]) };
       // "Abspielen" ist entweder say (Ansagen) oder play (Wiedergabeliste)
       const become = (step, values) => { for (const key of Object.keys(step)) delete step[key]; Object.assign(step, values); rebuild(); };
       const source = (step) => h("label", {}, "Was", h("select", { onchange: (e) => become(step, e.target.value === "say" ? { type: "say", sounds: [firstSpeech()] } : { type: "play", list: config.lists[0]?.id || "", amount: "pieces", count: 3 }) }, h("option", { value: "say", selected: step.type === "say" }, "Ansagen"), h("option", { value: "play", selected: step.type === "play" }, "Wiedergabeliste")));
@@ -752,11 +761,14 @@
         ring: (s) => [h("fieldset", { class: "phones" }, h("legend", {}, config.phones.length > 1 ? "Telefone, klingeln zugleich" : "Telefon"), config.phones.map((p) => check(p.name, s.phones.includes(p.id), (v) => { s.phones = config.phones.map((q) => q.id).filter((id) => id === p.id ? v : s.phones.includes(id)); }))),
           number("Höchstens (Sekunden)", s, "seconds", 10, 600), select("Der Anrufer hört", [["", "Freizeichen"], ...LISTS], s, "list"), check("Eigener Weg, wenn besetzt ist", s.busy.length > 0, (v) => { s.busy = v ? [{ type: "say", sounds: [firstSpeech()] }] : []; })],
         pause: (s) => [number("Sekunden", s, "seconds", 0.1, 60, 0.1)], voicemail: (s) => [number("Längste Nachricht (Sekunden)", s, "seconds", 10, 600)],
-        record: () => [], back: () => [],
+        record: () => [], back: () => [], hangup: () => [],
+        flow: (s) => [select("Ablauf", [...(config.flows.some((f) => f.id === s.flow) ? [] : [["", "Bitte wählen"]]), ...config.flows.filter((f) => f.id !== flow.id).map((f) => [f.id, f.name])], s, "flow")],
+        switch: (s) => [h("label", {}, "Entscheidet nach", h("select", { onchange: (e) => { s.by = e.target.value; s.ways = [{ when: s.by === "random" ? 50 : CHOICES[s.by][0]?.[0] || "", steps: s.ways[0]?.steps || [] }]; rebuild(); } }, [["time", "Uhrzeit"], ["list", "Liste des Anrufers"], ["line", "Angerufener Nummer"], ["random", "Zufall"]].map(([v, text]) => h("option", { value: v, selected: v === s.by }, text)))),
+          s.by !== "random" && !CHOICES[s.by].length && h("p", { class: "dim" }, s.by === "time" ? "Es gibt noch keine Zeiten, leg sie unter Einrichtung an." : "Es gibt noch keinen Anschluss.")],
         repeat: (s) => [s.times > 0 || s.times === null ? number("Wie oft", s, "times", 1, 50) : null, check("Bis zur Höchstdauer", s.times === 0, (v) => { s.times = v ? 0 : 3; })],
-        menu: (s) => [soundPick("Ansage im Menü", s, "sound"), soundPick("Bei falscher Taste", s, "invalid"), number("Zeit für eine Taste (Sekunden)", s, "seconds", 1, 30), number("Versuche", s, "tries", 1, 10), select("Ohne Taste weiter wie", Object.keys(s.keys).sort().map((k) => [k, `Taste ${k}`]), s, "fallback")],
+        menu: (s) => [soundPick("Ansage im Menü", s, "sound"), number("Zeit für eine Taste (Sekunden)", s, "seconds", 1, 30), number("Versuche", s, "tries", 1, 10), select("Ohne Taste", [["", "Eigener Weg"], ...Object.keys(s.keys).sort().map((k) => [k, `Wie Taste ${k}`])], s, "fallback", true)],
       };
-      const within = (step) => [step.steps, step.busy, ...Object.values(step.keys || {})].filter(Boolean);
+      const within = (step) => [step.steps, step.busy, ...Object.values(step.keys || {}), step.none, step.wrong, ...(step.ways || []).map((w) => w.steps), step.else].filter(Boolean);
       const inside = (step, target) => step === target || within(step).some((l) => l.some((x) => inside(x, target)));
       // Ablegen: vor den Baustein, auf den man zieht, oder ans Ende der Liste
       const dropZone = (el, list, at) => {
@@ -766,7 +778,7 @@
       };
       function picker(list, inMenu) {
         const box = dialog("Baustein hinzufügen", h("div", { class: "kinds" }, Object.entries(STEPS).filter(([type]) => type !== "back" || inMenu).map(([type, [title, sign, text, make]]) => h("button", { type: "button", class: "kind", onclick: () => {
-          const end = list[list.length - 1], final = end && (end.type === "menu" || end.type === "back" || (end.type === "repeat" && end.times === 0) || end.amount === "endless"); // danach kommt nichts mehr
+          const end = list[list.length - 1], final = end && (end.type === "menu" || end.type === "back" || end.type === "flow" || end.type === "hangup" || (end.type === "repeat" && end.times === 0) || end.amount === "endless"); // danach kommt nichts mehr
           list.splice(final ? list.length - 1 : list.length, 0, { type, ...make(config) }); box.close(); rebuild();
         } }, icon(sign), h("span", {}, h("strong", {}, title), h("small", {}, text))))), async () => {});
         box.classList.add("wide"); box.querySelector(".buttons .primary").remove();
@@ -776,7 +788,7 @@
         return h("div", { class: "blocks" }, list.map((step, i) => {
           const key = `${path}.${i}`, [title, sign] = kindOfStep(step), swap = (to) => { [list[i], list[to]] = [list[to], list[i]]; rebuild(`${path}.${to}`); };
           const grip = h("div", { class: "grip", draggable: "true", title: "Ziehen zum Verschieben" }, icon(sign), h("strong", {}, title));
-          const el = h("div", { class: `block ${step.type}`, "data-key": key, tabindex: -1, role: "group", "aria-label": title }, h("div", { class: "block-head" }, grip, h("div", { class: "tools" },
+          const el = h("div", { class: `block is-${step.type}`, "data-key": key, tabindex: -1, role: "group", "aria-label": title }, h("div", { class: "block-head" }, grip, h("div", { class: "tools" },
             i > 0 && iconButton("up", `${title} nach oben`, () => swap(i - 1)), i < list.length - 1 && iconButton("down", `${title} nach unten`, () => swap(i + 1)),
             iconButton("copy", `${title} verdoppeln`, () => { list.splice(i + 1, 0, structuredClone(step)); rebuild(`${path}.${i + 1}`); }), iconButton("trash", `${title} entfernen`, () => { list.splice(i, 1); rebuild(); }, "delete"))),
             details[step.type](step).flat().some(Boolean) ? h("div", { class: "fields" }, details[step.type](step)) : null,
@@ -784,8 +796,16 @@
             step.busy?.length ? h("section", { class: "branch busy" }, h("div", { class: "block-head" }, h("strong", {}, "Wenn besetzt ist")), blocks(step.busy, `${key}.b`, inMenu)) : null,
             step.keys && h("div", { class: "branches" }, Object.keys(step.keys).sort().map((k) => h("section", { class: "branch" }, h("div", { class: "block-head" },
               h("label", { class: "digit" }, "Taste", h("select", { onchange: (e) => { const to = e.target.value; step.keys[to] = step.keys[k]; delete step.keys[k]; if (step.fallback === k) step.fallback = to; rebuild(); } }, [..."1234567890*#"].filter((d) => d === k || !step.keys[d]).map((d) => h("option", { value: d, selected: d === k }, d)))),
-              Object.keys(step.keys).length > 1 && iconButton("trash", `Taste ${k} entfernen`, () => { delete step.keys[k]; if (step.fallback === k) step.fallback = Object.keys(step.keys).sort()[0]; rebuild(); }, "delete")), blocks(step.keys[k], `${key}.k${k}`, true))),
-              Object.keys(step.keys).length < 12 && h("button", { type: "button", class: "btn add", onclick: () => { step.keys[[..."1234567890*#"].find((d) => !step.keys[d])] = [{ type: "say", sounds: [firstSpeech()] }]; rebuild(); } }, icon("plus"), "Weitere Taste")));
+              Object.keys(step.keys).length > 1 && iconButton("trash", `Taste ${k} entfernen`, () => { delete step.keys[k]; if (step.fallback === k) step.fallback = ""; rebuild(); }, "delete")), blocks(step.keys[k], `${key}.k${k}`, true))),
+              !step.fallback && h("section", { class: "branch" }, h("div", { class: "block-head" }, h("strong", {}, `Keine Taste nach ${step.tries || "den"} Versuchen`)), blocks(step.none, `${key}.n`, true), step.none.length ? null : h("p", { class: "dim" }, "Ohne Baustein legt die Anlage auf.")),
+              h("section", { class: "branch" }, h("div", { class: "block-head" }, h("strong", {}, "Falsche Taste")), blocks(step.wrong, `${key}.w`, true), h("p", { class: "dim" }, "Danach kommt das Menü noch einmal.")),
+              Object.keys(step.keys).length < 12 && h("button", { type: "button", class: "btn add", onclick: () => { step.keys[[..."1234567890*#"].find((d) => !step.keys[d])] = [{ type: "say", sounds: [firstSpeech()] }]; rebuild(); } }, icon("plus"), "Weitere Taste")),
+            step.ways && h("div", { class: "branches" }, step.ways.map((way, w) => h("section", { class: "branch" }, h("div", { class: "block-head" },
+              step.by === "random" ? h("label", { class: "digit" }, h("input", { type: "number", min: 1, max: 100, required: true, value: way.when, oninput: (e) => { way.when = e.target.value === "" ? null : Number(e.target.value); changed(); }, onchange: () => rebuild() }), "Prozent")
+                : h("label", { class: "digit wide" }, h("select", { "aria-label": "Wann", onchange: (e) => { way.when = e.target.value; rebuild(); } }, CHOICES[step.by].filter(([id]) => id === way.when || !step.ways.some((x) => x.when === id)).map(([id, text]) => h("option", { value: id, selected: id === way.when }, text)))),
+              step.ways.length > 1 && iconButton("trash", "Weg entfernen", () => { step.ways.splice(w, 1); rebuild(); }, "delete")), blocks(way.steps, `${key}.v${w}`, inMenu), way.steps.length ? null : h("p", { class: "dim" }, "Ohne Baustein geht es nach der Weiche weiter."))),
+              h("section", { class: "branch" }, h("div", { class: "block-head" }, h("strong", {}, step.by === "random" ? `Sonst, ${Math.max(0, 100 - step.ways.reduce((sum, x) => sum + (x.when || 0), 0))} Prozent` : "Sonst")), blocks(step.else, `${key}.e`, inMenu), step.else.length ? null : h("p", { class: "dim" }, "Ohne Baustein geht es nach der Weiche weiter.")),
+              (step.by === "random" ? step.ways.length < 8 : step.ways.length < CHOICES[step.by].length) && h("button", { type: "button", class: "btn add", onclick: () => { step.ways.push({ when: step.by === "random" ? Math.max(1, Math.floor((100 - step.ways.reduce((sum, x) => sum + (x.when || 0), 0)) / 2)) : CHOICES[step.by].find(([id]) => !step.ways.some((x) => x.when === id))[0], steps: [] }); rebuild(); } }, icon("plus"), "Weiterer Weg")));
           grip.addEventListener("dragstart", (e) => { dragged = { list, index: i }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", title); el.classList.add("moving"); });
           grip.addEventListener("dragend", () => { dragged = null; el.classList.remove("moving"); });
           dropZone(el, list, i); return el;
@@ -853,9 +873,10 @@
         return saveDraft(config, noteOr(`Liste „${list.name}“ ${entry ? "geändert" : "hinzugefügt"}`.slice(0, 60)));
       }, { label: "Als Entwurf speichern" }).classList.add("wide");
     }
-    const inSteps = (steps, test) => steps.some((s) => test(s) || [s.steps, s.busy, ...Object.values(s.keys || {})].some((l) => l && inSteps(l, test)));
+    const inSteps = (steps, test) => steps.some((s) => test(s) || [s.steps, s.busy, ...Object.values(s.keys || {}), s.none, s.wrong, ...(s.ways || []).map((w) => w.steps), s.else].some((l) => l && inSteps(l, test)));
+    const usedIn = (config, test) => config.flows.filter((f) => inSteps([...f.steps, ...f.end], test)).map((f) => f.name);
     function dropList(list) {
-      const config = now(), users = config.flows.filter((f) => inSteps([...f.steps, ...f.end], (s) => s.list === list.id)).map((f) => f.name);
+      const config = now(), users = usedIn(config, (s) => s.list === list.id);
       if (users.length) return toast(`„${list.name}“ wird noch benutzt: ${users.join(", ")}.`);
       drop("lists", list, `Liste „${list.name}“ gelöscht`.slice(0, 60));
     }

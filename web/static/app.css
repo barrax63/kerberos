@@ -206,8 +206,8 @@ main.content { min-width: 0; width: 100%; max-width: 1400px; margin: 0 auto; pad
 .canvas { padding: 1.25rem 0; } .canvas > .dim { margin-top: .8rem; }
 .blocks { display: grid; gap: .7rem; grid-template-columns: minmax(0, 1fr); }
 .block { position: relative; padding: .5rem .9rem .9rem; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--musik); border-radius: var(--radius); }
-.block.say, .block.play { border-left-color: var(--ansage); } .block.ring { border-left-color: var(--ring); } .block.menu, .block.repeat { border-left-color: var(--spot); } .block.record, .block.voicemail { border-left-color: var(--bad); }
-.block.record, .block.back { padding-bottom: .5rem; }
+.block.is-say, .block.is-play { border-left-color: var(--ansage); } .block.is-ring { border-left-color: var(--ring); } .block.is-menu, .block.is-repeat, .block.is-switch { border-left-color: var(--spot); } .block.is-flow, .block.is-hangup { border-left-color: var(--link); } .block.is-record, .block.is-voicemail { border-left-color: var(--bad); }
+.block.is-record, .block.is-back, .block.is-hangup { padding-bottom: .5rem; }
 .block .block { background: var(--bg); } .block .block .block { background: var(--surface); }
 .block.over, .add.over { box-shadow: 0 -3px 0 var(--accent); } .block.moving { opacity: .45; }
 .block-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 40px; }
@@ -220,7 +220,7 @@ main.content { min-width: 0; width: 100%; max-width: 1400px; margin: 0 auto; pad
 .branch { padding: .4rem .8rem .8rem; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
 .branch.busy { margin-top: .8rem; } .phones { display: flex; flex-wrap: wrap; gap: 0 1rem; } .phones legend { margin: 0; }
 .limit { margin-top: 1.2rem; } .limit h2 small { display: block; font-weight: 400; } .limit > .blocks { padding: .9rem; }
-.digit { display: flex; align-items: center; gap: .6rem; font-weight: 650; } .digit select { width: 4.5rem; }
+.digit { display: flex; align-items: center; gap: .6rem; font-weight: 650; } .digit select { width: 4.5rem; } .digit.wide select { width: 12rem; } .digit input { width: 5.5rem; } .branch > .dim { margin-top: .5rem; font-size: .88rem; }
 .kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .5rem; }
 .kind { display: flex; align-items: center; gap: .8rem; padding: .6rem .8rem; text-align: left; border: 1px solid var(--line); border-radius: var(--radius); background: none; cursor: pointer; }
 .kind:hover { background: var(--sunken); } .kind small { display: block; color: var(--dim); }

@@ -22,7 +22,7 @@ The configuration edited in Kerberos under *Einrichtung*. `web/anlage.py` checks
 | `zugang.json` | passwords of the lines, only readable for Asterisk. The configuration refers to them by an id |
 | `anschluesse.conf` | generated, included by `pjsip.conf`. Contains the passwords, only readable for Asterisk |
 
-Without `aktiv.json` the start creates version 1 from `DEFAULT` in `anlage.py`. A flow consists only of these blocks: announcement, playlist, pause, ring, record, menu, back to menu, repeat, voicemail.
+Without `aktiv.json` the start creates version 1 from `DEFAULT` in `anlage.py`. A flow consists only of these blocks: announcement, playlist, pause, ring, record, menu, back to menu, repeat, voicemail, switch, other flow, hang up.
 
 Tests: `python3 -m unittest discover web`
 
