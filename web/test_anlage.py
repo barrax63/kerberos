@@ -268,6 +268,25 @@ class Render(unittest.TestCase):
         entry = {"order": "list", "first": False, "items": [["a"], ["b", "c"], ["d"]], "inserts": [{"every": 2, "order": "once", "items": [["x"]]}, {"every": 1, "order": "list", "items": [["1"], ["2"]]}]}
         self.assertEqual(anlage.mix(entry, random.Random(1)), ["a", "1", "b", "c", "x", "2", "d", "1"])
 
+    def test_songs_stay_in_one_piece(self):
+        items = [["hold-1001"], ["hold-1002"], ["hold-1003"], ["spot-x"], ["hold-1101"], ["hold-1102"], ["a", "b"]]
+        self.assertEqual(anlage.songs_of(items), [[0, 1, 2], [3], [4, 5], [6]])
+        entry = {"order": "songs", "first": False, "items": items, "inserts": []}
+        starts = set()
+        for seed in range(30):
+            text = " ".join(anlage.mix(entry, random.Random(seed))) + " "
+            self.assertIn("hold-1001 hold-1002 hold-1003 ", text)
+            self.assertIn("hold-1101 hold-1102 ", text)
+            self.assertEqual(len(text.split()), 8)
+            starts.add(text.split()[0])
+        self.assertEqual(len(starts), 4)
+        config = copy.deepcopy(FULL)
+        config["lists"][1].update(order="songs", items=items[:6])
+        text = anlage.render_dialplan(config, 1)
+        self.assertIn("L2G=1&2&3\nL2G_1=1&2&3\nL2G_2=4\nL2G_3=5&6\n", text)
+        config["lists"][1]["inserts"][0]["order"] = "songs"
+        self.assertTrue(anlage.check(config))
+
     def test_old_mixes_stay_for_old_calls(self):
         old = {"warte-0123abcd-1": ["hold-7", "spot-alt"], "warte-0123abcd-2": ["boese\n"]}
         text = anlage.render_music(FULL, old)
