@@ -24,10 +24,14 @@ import benutzer
 import lists
 import post
 import sprache
+import system
 
 SOCKET = os.environ.get("AGENT_SOCKET", "/run/web-agent/agent.sock")
 RECORDINGS = os.environ.get("RECORDINGS_DIR", "/opt/asterisk/recordings")
 ASTERISK = os.environ.get("ASTERISK_CLI", "asterisk").split()
+CALLS = os.environ.get("CALLS_FILE", "/var/log/asterisk/calls.csv")
+EVENTS = os.environ.get("EVENTS_FILE", "/var/log/asterisk/cel-custom/cel.csv")
+MESSAGES = os.environ.get("MESSAGES_FILE", "/var/log/asterisk/messages")
 MAX_REQUEST = ansagen.MAX_WAV * 4 // 3 + 64 * 1024  # eine Ansage in Base64
 AUDIT = os.environ.get("AUDIT_FILE", "/var/log/asterisk/kerberos-audit.log")
 AUDIT_BYTES, AUDIT_FILES = 5 * 1024 * 1024, 5
@@ -36,6 +40,7 @@ AUDIT_EVENTS = {"login", "login-password", "login-totp", "login-locked", "logout
                 "lists-export", "recording-open", "recording-delete", "live-listen",
                 "config-draft", "config-discard", "config-publish", "config-export", "code",
                 "sound-add", "sound-edit", "sound-delete", "mail-save", "mail-test",
+                "system-save", "cleanup", "backup-export", "sound-restore",
                 "user-first", "user-invite", "user-join", "user-role", "user-remove"}
 AUDIT_FIELDS = {"event", "success", "client", "user", "session", "agent", "file", "call", "removed", "added", "version", "target"}
 CONFIG_LOCK, REGISTER_SECONDS = threading.Lock(), 20
@@ -147,6 +152,8 @@ def sound(request):
     with CONFIG_LOCK:
         if action == "add":
             return ansagen.add(request["kind"], request["label"], request["text"], str(request["user"])[:60], base64.b64decode(request["audio"], validate=True), run, request.get("set"))
+        if action == "restore":
+            return ansagen.restore(name, request["label"], request["text"], str(request["user"])[:60], {codec: base64.b64decode(request["files"][codec], validate=True) for codec in ansagen.CODECS}, request.get("set"))
         if action == "edit" and name in anlage.available():
             ansagen.remember(name, request["label"], request["text"])
             return True
@@ -166,6 +173,60 @@ def mail(request):
     raise ValueError("unbekannte Aktion")
 
 
+def settings(request):
+    """Land und Aufbewahrung, siehe system.py."""
+    value = request["system"]
+    if not system.check(value):
+        raise ValueError("ungueltige Angaben")
+    with CONFIG_LOCK:
+        anlage.write(anlage.path(system.FILE), anlage.dump(value))
+        current = anlage.active()
+        if current:  # fuer den naechsten Start, und sofort ohne laufende Anrufe zu stoeren
+            anlage.write(anlage.path(anlage.DIALPLAN), anlage.render_dialplan(current["config"], current["version"]))
+        run(f"dialplan set global LAND {value['country']}")
+        trunk = system.COUNTRIES[value["country"]]
+        run(f"dialplan set global VORWAHL {trunk}" if trunk else 'dialplan set global VORWAHL ""')
+    return True
+
+
+def cleanup():
+    """Loescht Aufnahmen und Anrufe nach Ablauf der Aufbewahrung. Liefert, wie viel es war."""
+    keep = system.settings()["keep"]
+    if not keep:
+        return 0
+    gone, since = 0, time.time() - keep * 86400
+    for folder in (RECORDINGS, os.path.join(RECORDINGS, "stimme")):
+        for entry in os.scandir(folder) if os.path.isdir(folder) else ():
+            if re.search(r"\.wav(16)?$", entry.name, re.IGNORECASE) and entry.is_file(follow_symlinks=False) and entry.stat().st_mtime < since:
+                os.unlink(entry.path)
+                gone += folder == RECORDINGS
+    # Die Protokolle schreibt Asterisk. Nur ersetzen, solange niemand telefoniert, sonst fehlte eine Zeile
+    number = lambda text: float(text) if re.fullmatch(r"\d+(\.\d+)?", text) else None
+    for path, started in ((CALLS, lambda line: number(line.split(",")[0])), (EVENTS, lambda line: number(line.split(",")[0].strip('"')))):
+        if not os.path.exists(path) or not re.search(r"(?m)^0 active channels", run("core show channels count")):
+            continue
+        lines = system.outdated(path, started, keep)
+        gone += lines if path == CALLS else 0
+    return gone
+
+
+def tidy():
+    """Jede Stunde aufraeumen, zuerst eine Stunde nach dem Start: Zeit, die Frist nach einem Update noch zu aendern."""
+    while True:
+        time.sleep(3600)
+        try:
+            gone = cleanup()
+            if gone:
+                audit({"audit": {"event": "cleanup", "success": True, "client": "-", "file": str(gone)}})
+            if os.path.exists(MESSAGES) and os.path.getsize(MESSAGES) > 5 * 1024 * 1024:
+                run("logger rotate")
+                for name in os.listdir(os.path.dirname(MESSAGES)):
+                    if re.fullmatch(re.escape(os.path.basename(MESSAGES)) + r"\.\d+", name) and not name.endswith(".0"):
+                        os.unlink(os.path.join(os.path.dirname(MESSAGES), name))
+        except Exception as err:  # das Aufraeumen darf den Helfer nie anhalten
+            print(f"web-agent: Aufraeumen: {type(err).__name__}: {err}", file=sys.stderr, flush=True)
+
+
 def users(request):
     action, name = request["users"], request.get("name")
     with CONFIG_LOCK:
@@ -175,6 +236,7 @@ def users(request):
             benutzer.accept(request["token"], request["password"])
         elif action == "first":
             benutzer.first(name, request["totp"], request["password"])
+            anlage.translate_default()
         elif action == "role":
             benutzer.change(name, request["role"])
         elif action == "remove":
@@ -192,8 +254,9 @@ def loaded(text, version):
         if f"Gosub({routine}," in text and app not in run(f"core show application {app}"):
             print(f"web-agent: {app} fehlt in Asterisk, der Ablauf ginge nicht. Ist das Image neu gebaut?", file=sys.stderr, flush=True)
             return False
+    shown = run("dialplan show")
     return (re.search(rf"(?m)^\s*KERBEROS_VERSION={version}\s*$", run("dialplan show globals")) is not None
-            and all(f"[ Context '{name}' " in run(f"dialplan show {name}") for name in contexts))
+            and all(f"[ Context '{name}' " in shown for name in contexts))
 
 
 def registered():
@@ -266,7 +329,7 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             request = json.loads(self.rfile.readline(MAX_REQUEST))
             sprache.use(request.get("language"))
-            action = next(f for key, f in (("ask", ask), ("save", save), ("delete", delete), ("audit", audit), ("config", config), ("sound", sound), ("mail", mail), ("users", users)) if key in request)
+            action = next(f for key, f in (("ask", ask), ("save", save), ("delete", delete), ("audit", audit), ("config", config), ("sound", sound), ("mail", mail), ("system", settings), ("users", users)) if key in request)
             answer = {"result": action(request)}
         except Exception as err:  # jede Stoerung wird gemeldet, der Helfer laeuft weiter
             print(f"web-agent: abgelehnt oder fehlgeschlagen: {type(err).__name__}: {err}", file=sys.stderr, flush=True)
@@ -286,4 +349,5 @@ if __name__ == "__main__":
         os.umask(0o022)
         print("web-agent: bereit", file=sys.stderr, flush=True)
         threading.Thread(target=post.watch, daemon=True).start()
+        threading.Thread(target=tidy, daemon=True).start()
         server.serve_forever()

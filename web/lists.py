@@ -4,13 +4,15 @@ import os
 import re
 import tempfile
 
+import system
+
 FILE = os.environ.get("LISTEN_FILE", "/etc/asterisk/listen.conf")
 LISTS = ("whitelist", "blacklist")
 
 HEADER = """; listen.conf - Whitelist und Blacklist
 ;
 ; Wird von der Weboberflaeche geschrieben, eigene Kommentare gehen dabei verloren.
-; Format: +49<Vorwahl ohne 0><Nummer> = Name   (E.164, Name ist Pflicht)
+; Format: +<Land><Vorwahl ohne 0><Nummer> = Name   (E.164, Name ist Pflicht)
 """
 
 
@@ -19,8 +21,11 @@ def normalize(raw):
     n = re.sub(r"[\s()/.\-]", "", raw.replace("(0)", "") if "+" in raw else raw)
     if n.startswith("00"):
         n = "+" + n[2:]
-    elif n.startswith("0"):
-        n = "+49" + n[1:]
+    elif not n.startswith("+"):
+        code = system.settings()["country"]
+        trunk = system.COUNTRIES[code]
+        if n.startswith(trunk):  # Laender ohne solche Ziffer: jede Nummer gehoert dazu
+            n = f"+{code}{n[len(trunk):]}"
     return n if re.fullmatch(r"\+[1-9][0-9]{5,14}", n) else None
 
 

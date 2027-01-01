@@ -21,10 +21,11 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
+import system
 from sprache import tr
 
 
-FOLDER = os.environ.get("KERBEROS_DIR", "/etc/asterisk/kerberos")
+FOLDER = system.FOLDER
 SOUNDS = os.environ.get("SOUNDS_DIR", "/var/lib/asterisk/sounds/de")
 # Eingebunden von extensions.conf, musiconhold.conf und pjsip.conf
 DIALPLAN, MUSIC, SIP = "ablaeufe.conf", "musik.conf", "anschluesse.conf"
@@ -181,9 +182,9 @@ def lists_problems(config):
         items_ok(entry["items"], entry["name"])
         need(isinstance(entry["inserts"], list) and len(entry["inserts"]) <= 4, tr("{0}: Einlagen ungültig.", entry['name']))
         for insert in entry["inserts"]:
-            fields(insert, {"every", "order", "items"}, f"{entry['name']}, Einlage")
+            fields(insert, {"every", "order", "items"}, tr("{0}, Einlage", entry["name"]))
             need(whole(insert["every"], 1, 50) and insert["order"] in ("list", "shuffle", "once"), tr("{0}: Einlage ungültig.", entry['name']))
-            items_ok(insert["items"], f"{entry['name']}, Einlage")
+            items_ok(insert["items"], tr("{0}, Einlage", entry["name"]))
     need(len({entry["id"] for entry in lists}) == len(lists), tr("Eine Wiedergabeliste ist doppelt."))
     return problems
 
@@ -328,7 +329,7 @@ def walk(flow, steps, phones, problems, used, seen, state, depth, looped):
             need(step["by"] in ("time", "list", "line", "random") and isinstance(step["ways"], list) and 0 < len(step["ways"]) <= 12, tr("{0}: Weiche ungültig.", title))
             states, chosen, total = [], [], 0
             for way in step["ways"]:
-                fields(way, {"when", "steps"}, f"{title}, Weiche")
+                fields(way, {"when", "steps"}, tr("{0}, Weiche", title))
                 if step["by"] == "random":
                     need(whole(way["when"], 1, 100), tr("{0}: Ein Anteil liegt zwischen 1 und 100 Prozent.", title))
                     total += way["when"]
@@ -746,8 +747,9 @@ def render_dialplan(config, version):
     """Je Liste ein Kontext, der den Ablauf auswaehlt, je Ablauf und Menue ein weiterer."""
     phones = {p["id"]: p["number"] for p in config["phones"]}
     flows = {f["id"]: f for f in config["flows"]}
+    country = system.settings()["country"]
     lists = {entry["id"]: (f"L{n}", class_name(entry), mix_count(entry)) for n, entry in enumerate(config["lists"], 1)}
-    out = [WARNING, "\n[globals](+)\n", f"KERBEROS_VERSION={version}\n", *render_lists(config)]
+    out = [WARNING, "\n[globals](+)\n", f"KERBEROS_VERSION={version}\n", f"LAND={country}\nVORWAHL={system.COUNTRIES[country]}\n", *render_lists(config)]
     if config["lines"]:
         first = main_line(config)
         # Kontoname fuer die Anzeige am Telefon; auf ihn meldet sich der erste Anschluss auch an
@@ -772,6 +774,8 @@ def render_dialplan(config, version):
             steps(context, items, limited, menu, answered)
             context.add("Hangup()")
             return name
+
+        resume = "Set(TIMEOUT(absolute)=${IF($[${FRIST}>${EPOCH}]?$[${FRIST}-${EPOCH}]:1)})"
 
         def steps(context, items, limited, back="", answered=True):
             for index, step in enumerate(items):
@@ -806,14 +810,14 @@ def render_dialplan(config, version):
                         context.add(f'Set(GLOBAL(RUNDE_{pool})=${{IF($["${{GLOBAL(RUNDE_{pool})}}"=""]?${{RAND(1,{many})}}:$[0${{GLOBAL(RUNDE_{pool})}}%{many}+1])}})')
                         context.add(f"Set(ABLAUF={music}-${{GLOBAL(RUNDE_{pool})}})")
                         context.add(f"Set(ENDE=$[{NOW}+${{CUT({pool}R{step['seconds']},&,${{GLOBAL(RUNDE_{pool})}})}}])")
-                        context.add(f"Dial({target},$[${{ENDE}}-{NOW}],m(${{ABLAUF}})U(telefoncodec))", f"klingeln{n}")
-                        # Beendet die Fritzbox das Klingeln vorzeitig, klingelt es weiter bis zum Ende der Wartezeit
-                        context.add(f'GotoIf($["${{DIALSTATUS}}"="NOANSWER" & ${{ENDE}}-${{EPOCH}}>5]?klingeln{n})')
                     else:
-                        context.add(f"Dial({target},{step['seconds']},rU(telefoncodec))")
+                        context.add(f"Set(ENDE=$[{NOW}+{step['seconds']}])")
+                    context.add(f"Dial({target},$[${{ENDE}}-{NOW}],{'m(${ABLAUF})' if step['list'] else 'r'}U(telefoncodec))", f"klingeln{n}")
+                    # Beendet die Fritzbox das Klingeln vorzeitig, klingelt es weiter bis zum Ende der Wartezeit
+                    context.add(f'GotoIf($["${{DIALSTATUS}}"="NOANSWER" & ${{ENDE}}-${{EPOCH}}>5]?klingeln{n})')
                     context.add("NoOp(NICHT ERREICHT ${DIALSTATUS})")
                     if limited:
-                        context.add('Set(TIMEOUT(absolute)=${IF($[${FRIST}>${EPOCH}]?$[${FRIST}-${EPOCH}]:1)})')
+                        context.add(resume)
                     if step["busy"]:
                         target = branch(f"zweig-{flow['id']}-{n}", step["busy"], limited, back, answered)
                         context.add(f'GotoIf($["${{DIALSTATUS}}"="BUSY"]?{target},s,1)')
@@ -847,7 +851,11 @@ def render_dialplan(config, version):
                 elif kind == "voicemail":
                     if not index or items[index - 1]["type"] != "say":
                         context.add("Playback(beep)")
+                    if limited:
+                        context.add("Set(TIMEOUT(absolute)=0)")  # und keine Nachricht abschneiden, sie hat ihre eigene Grenze
                     context.add(f"Gosub(nachricht,s,1({step['seconds']}))")
+                    if limited:
+                        context.add(resume)
                 elif kind == "play":
                     pieces, minutes = (step["count"] if step["amount"] == unit else 0 for unit in ("pieces", "minutes"))
                     context.add(f"Gosub(abspielen,s,1({lists[step['list']][0]},{pieces},{minutes * 60}))")
@@ -1135,6 +1143,16 @@ def store(new):
     write(path("aktiv.json"), dump(new))
     for number in numbers()[KEEP:]:
         os.unlink(path("versionen", f"{number}.json"))
+
+
+def translate_default():
+    """Auf einer neuen Anlage: Telefon und Ablaeufe in der Sprache dessen, der sie einrichtet. Die Namen stehen nicht im Waehlplan."""
+    current = active()
+    if current and current["config"] == DEFAULT:
+        config = json.loads(json.dumps(DEFAULT))
+        for named in (*config["phones"], *config["flows"]):
+            named["name"] = tr(named["name"])
+        store({**current, "config": config})
 
 
 def start():

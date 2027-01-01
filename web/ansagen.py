@@ -70,7 +70,9 @@ def remember(name, label, text, **more):
 
 def piece_name(prefix, song):
     """Naechstes Stueck eines Lieds, ohne Angabe das erste eines neuen."""
-    used = {int(m[1]) for m in (re.fullmatch(rf"{prefix}-(\d+)", n) for n in {*anlage.available(), *meta()}) if m}
+    # Auch Nummern aus alten Versionen sind vergeben, dort soll nie ein anderes Lied erklingen
+    old = {s for e in anlage.versions() for s in anlage.sounds_of(e["config"])} if song is None else set()
+    used = {int(m[1]) for m in (re.fullmatch(rf"{prefix}-(\d+)", n) for n in {*anlage.available(), *meta(), *old}) if m}
     if song is None:
         song = max([9, *(n // 100 for n in used)]) + 1
         return f"{prefix}-{song * 100 + 1}"
@@ -102,6 +104,35 @@ def add(kind, label, text, user, data, run, song=None):
     finally:
         if os.path.exists(source):
             os.unlink(source)
+    return name
+
+
+def restore(name, label, text, user, files, song=None):
+    """Ansage aus einer Sicherung. Liefert ihren Namen hier: derselbe, ausser es gibt darunter schon etwas anderes."""
+    if not re.fullmatch(anlage.SOUND, str(name)) or name == "beep" or files.keys() != set(CODECS):
+        raise ValueError("ungueltige Ansage")
+    size = len(files["alaw"])
+    if not MIN_SECONDS * 8000 <= size <= MAX_SECONDS * 8000 + 2000 or any(abs(len(data) - size) > 2000 for data in files.values()):
+        raise ValueError("falsche Laenge")
+    if name in anlage.available() and song is None:
+        with open(target(name, "alaw"), "rb") as f:
+            if f.read() == files["alaw"]:
+                return name
+    if name in anlage.available() or song is not None:
+        music = re.fullmatch(r"(hold|song)-\d+", name)
+        prefix = next((p for p in PREFIX.values() if name.startswith(p)), PREFIX[kind(name)] if kind(name) in PREFIX else "")
+        name = piece_name(music[1], song) if music else prefix + secrets.token_hex(4)
+    if len(anlage.available()) >= MAX_OWN:
+        raise ValueError("zu viele Ansagen")
+    try:
+        for codec, data in files.items():
+            with open(target(name, codec), "xb") as f:
+                f.write(data)
+            os.chmod(target(name, codec), 0o644)
+        remember(name, label, text, time=datetime.now(timezone.utc).isoformat(timespec="seconds"), user=user)
+    except BaseException:
+        erase(name)
+        raise
     return name
 
 
