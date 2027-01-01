@@ -860,7 +860,7 @@
       draw(); return box;
     }
     function listDialog(entry) {
-      const list = entry ? structuredClone(entry) : { id: newId(), name: "", order: "shuffle", first: false, items: [], inserts: [] };
+      const list = entry ? structuredClone(entry) : { id: newId(), name: "", order: "songs", first: false, items: [], inserts: [] };
       const inserts = h("div", { class: "inserts" }), option = (value, text, on) => h("option", { value, selected: value === on }, text);
       const first = h("label", { class: "check", hidden: list.order !== "shuffle" }, h("input", { type: "checkbox", checked: list.first, onchange: (e) => { list.first = e.target.checked; } }), "Der erste Titel läuft immer zuerst");
       const draw = () => inserts.replaceChildren(...list.inserts.map((insert, i) => h("fieldset", { class: "insert" }, h("legend", {}, "Dazwischen einstreuen"), h("div", { class: "fields" },
@@ -870,7 +870,7 @@
         list.inserts.length < 4 && h("button", { type: "button", class: "btn add", onclick: () => { list.inserts.push({ every: 1, order: "shuffle", items: [] }); draw(); } }, icon("plus"), "Etwas einstreuen"));
       draw();
       dialog(entry ? "Wiedergabeliste bearbeiten" : "Neue Wiedergabeliste", [
-        h("div", { class: "choices" }, field("Name", { name: "name", required: true, maxlength: 60, value: list.name }), h("label", {}, "Reihenfolge", h("select", { onchange: (e) => { list.order = e.target.value; first.hidden = list.order !== "shuffle"; } }, option("shuffle", "Zufällig, ohne Wiederholung", list.order), option("list", "Der Reihe nach", list.order)))),
+        h("div", { class: "choices" }, field("Name", { name: "name", required: true, maxlength: 60, value: list.name }), h("label", {}, "Reihenfolge", h("select", { onchange: (e) => { list.order = e.target.value; first.hidden = list.order !== "shuffle"; } }, option("songs", "Zufällig, Lieder am Stück", list.order), option("shuffle", "Zufällig, alle Teile gemischt", list.order), option("list", "Der Reihe nach", list.order)))),
         h("fieldset", {}, h("legend", {}, "Titel"), titles(list.items)), first, inserts],
       (form) => {
         const config = now(); // frisch, sonst stuende sie nach einer Fehlermeldung doppelt darin

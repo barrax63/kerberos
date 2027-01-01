@@ -90,10 +90,10 @@ sudo ufw allow from 192.168.178.1 to any port 10000:20000 proto udp comment 'ast
 
 The web UI needs no rule, it publishes no port.
 
-### 7. Build and start
+### 7. Start
 
 ```bash
-docker compose build     # compiles Asterisk, takes a while the first time
+docker compose pull      # ready-made images for amd64 and arm64, for example a Raspberry Pi
 docker compose up -d
 docker compose ps        # all four services must become "healthy"
 ```
@@ -123,8 +123,7 @@ git pull
 # New or removed variables? No output means nothing to do.
 diff <(grep -oE '^[A-Z0-9_]+' .env | sort) <(grep -oE '^[A-Z0-9_]+' .env.example | sort)
 
-docker compose pull --ignore-buildable   # nginx, cloudflared
-docker compose build --pull              # asterisk, web
+docker compose pull
 docker compose up -d
 docker compose restart nginx             # reads nginx/nginx.conf only at start
 docker compose ps
@@ -132,20 +131,15 @@ docker compose ps
 
 Lists, recordings and logs stay. You have to log in again, because sessions end with every restart.
 
-**Once a month** rebuild from scratch. Only this fetches the current Asterisk 20 and all security updates, the normal build reuses its cache:
+The images are built anew once a month with the current Asterisk 20 and all security updates. So run `docker compose pull && docker compose up -d` from time to time, even without `git pull`.
 
-```bash
-docker compose pull --ignore-buildable
-docker compose build --pull --no-cache
-docker compose up -d
-docker image prune
-```
+To build the images yourself instead, for example after changing the code, use `docker compose build --pull` in place of `docker compose pull`. Compiling Asterisk takes a while.
 
 ### Which configuration wins?
 
-At every start the container copies the files from `config/` and `data/` in the image into the volumes, but **only files newer than the ones already there**. So a change from `git pull` arrives, and a file you copied into the container by hand stays until the repository has a newer one. Files that are only in the volume, such as `listen.conf` and the configuration from Kerberos in `kerberos/`, are never replaced by the image. `pjsip.conf` always comes from the image.
+At every start the container copies the files from `config/` and `data/` in the image into the volumes, but **only files newer than the ones already there**. `extensions.conf`, `musiconhold.conf`, `pjsip.conf` and the two `cel` files always come from the image, because Kerberos depends on them. So a change from `git pull` arrives, and a file you copied into the container by hand stays until the repository has a newer one. Files that are only in the volume, such as `listen.conf` and the configuration from Kerberos in `kerberos/`, are never replaced by the image.
 
-If a change does not arrive, copy the file yourself, for example `docker compose cp config/extensions.conf asterisk:/etc/asterisk/`, and restart the container.
+If a change does not arrive, copy the file yourself, for example `docker compose cp config/rtp.conf asterisk:/etc/asterisk/`, and restart the container.
 
 ### Back to the previous version
 
@@ -154,6 +148,8 @@ git log --oneline -5
 git checkout <commit>
 docker compose build && docker compose up -d
 ```
+
+Without building: every image also has a tag with the first seven characters of its commit. Put it in place of `latest` at `image:` in `docker-compose.yml`, then `docker compose pull && docker compose up -d`.
 
 Return to the current version with `git checkout main`.
 
@@ -173,7 +169,7 @@ Restore, also on a new host after steps 4 and 6 of the installation. This overwr
 
 ```bash
 cp ~/asterisk-backup/env .env
-docker compose build
+docker compose pull
 docker compose down
 docker compose up --no-start
 for v in config data recordings logs; do
@@ -282,7 +278,7 @@ Edit the file in `config/` and commit it, then `docker compose build && docker c
 
 ### Playlists
 
-*Einrichtung → Wiedergabelisten*. A list contains music, ads and announcements, in order or shuffled without repetition. In between, up to four groups can be mixed in, for example an ad after every title, or "You are caller number three" after every second one. A title can consist of several files that always play together.
+*Einrichtung → Wiedergabelisten*. A list contains music, ads and announcements. They play in order, or shuffled without repetition: either whole songs, so that every caller hears a different one first, or all parts of all songs mixed. In between, up to four groups can be mixed in, for example an ad after every title, or "You are caller number three" after every second one. A title can consist of several files that always play together.
 
 A list can be used in several flows and blocks. Within a call it continues where it stopped.
 

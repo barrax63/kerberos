@@ -43,7 +43,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: barrax63/kerberos-asterisk:latest
+    image: ghcr.io/barrax63/kerberos-asterisk:latest
     hostname: asterisk
     init: true
     # root: the entrypoint adjusts UID/GID to the volumes, then drops to asterisk.
@@ -102,7 +102,7 @@ services:
     build:
       context: ./web
       dockerfile: Dockerfile
-    image: barrax63/kerberos-web:latest
+    image: ghcr.io/barrax63/kerberos-web:latest
     hostname: web
     init: true
     networks: ['main']

@@ -222,15 +222,14 @@ restore_files_from_stash "${CONFIG_STASH_DIR}" "${CONFIG_TARGET_DIR}" "configura
 # Exclude documentation from data restoration as it's handled separately below
 restore_files_from_stash "${DATA_STASH_DIR}" "${DATA_TARGET_DIR}" "data" "documentation"
 
-PJSIP_PATH="${CONFIG_TARGET_DIR}/pjsip.conf"
-PJSIP_STASH_PATH="${CONFIG_STASH_DIR}/pjsip.conf"
-
-# Always take the file from the image. Older versions filled passwords into the copy in the
-# volume, which made it newer than the image.
-if [ -f "${PJSIP_STASH_PATH}" ] && ! cp -f "${PJSIP_STASH_PATH}" "${PJSIP_PATH}"; then
-    echo "ERROR: Failed to refresh pjsip.conf from template at ${PJSIP_STASH_PATH}. Check file permissions and available disk space."
-    exit 1
-fi
+# Kerberos and these files have to fit together, so they always come from the image. rsync above
+# keeps whatever is newer, and after going back to an older image that would be the wrong ones.
+for name in extensions.conf musiconhold.conf pjsip.conf cel.conf cel_custom.conf; do
+    if [ -f "${CONFIG_STASH_DIR}/${name}" ] && ! cp -f "${CONFIG_STASH_DIR}/${name}" "${CONFIG_TARGET_DIR}/${name}"; then
+        echo "ERROR: Failed to refresh ${name} from the image. Check file permissions and available disk space."
+        exit 1
+    fi
+done
 
 # cel_custom does not create its directory, without it no call events are logged
 mkdir -p /var/log/asterisk/cel-custom

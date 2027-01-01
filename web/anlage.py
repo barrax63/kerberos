@@ -31,7 +31,7 @@ SCHEMA, KEEP, MAX_BYTES = 7, 50, 200 * 1024
 ROUTES = {"whitelist": "Whitelist", "blacklist": "Blacklist", "unbekannt": "Alle anderen"}
 NOTICES = re.compile(r"record-warning|hinweis-[0-9a-f]{8}")  # Ansagen, die auf die Aufzeichnung hinweisen, siehe ansagen.py
 MIXES, MAX_CLASSES = 12, 600  # so viele Mischungen je Wiedergabeliste, so viele insgesamt (auch fuer alte Anrufe)
-ORDERS = {"list": "der Reihe nach", "shuffle": "zufällig", "once": "der Reihe nach, nur einmal"}
+ORDERS = {"songs": "zufällig, Lieder am Stück", "list": "der Reihe nach", "shuffle": "zufällig", "once": "der Reihe nach, nur einmal"}
 MAX_STEPS, MAX_DEPTH = 200, 4
 
 # Grundeinrichtung ohne eine einzige Ansage: Alle Anrufe klingeln durch, die Blacklist wird abgewiesen
@@ -174,12 +174,12 @@ def lists_problems(config):
     for entry in lists:
         fields(entry, {"id", "name", "order", "first", "items", "inserts"}, "Wiedergabeliste")
         need(matches(ID, entry["id"]) and name_ok(entry["name"]), "Wiedergabeliste: Name ungültig.")
-        need(entry["order"] in ("list", "shuffle") and type(entry["first"]) is bool, f"{entry['name']}: Reihenfolge ungültig.")
+        need(entry["order"] in ("songs", "list", "shuffle") and type(entry["first"]) is bool, f"{entry['name']}: Reihenfolge ungültig.")
         items_ok(entry["items"], entry["name"])
         need(isinstance(entry["inserts"], list) and len(entry["inserts"]) <= 4, f"{entry['name']}: Einlagen ungültig.")
         for insert in entry["inserts"]:
             fields(insert, {"every", "order", "items"}, f"{entry['name']}, Einlage")
-            need(whole(insert["every"], 1, 50) and isinstance(insert["order"], str) and insert["order"] in ORDERS, f"{entry['name']}: Einlage ungültig.")
+            need(whole(insert["every"], 1, 50) and insert["order"] in ("list", "shuffle", "once"), f"{entry['name']}: Einlage ungültig.")
             items_ok(insert["items"], f"{entry['name']}, Einlage")
     need(len({entry["id"] for entry in lists}) == len(lists), "Eine Wiedergabeliste ist doppelt.")
     return problems
@@ -552,10 +552,33 @@ def describe(config, label=lambda name: name):
 WARNING = "; Von Kerberos erzeugt. Aenderungen gehen beim naechsten Veroeffentlichen oder Start verloren.\n"
 
 
+def song_of(item):
+    """Lied, zu dem ein Titel gehoert: hold-1003 ist der dritte Teil von hold-10."""
+    found = re.fullmatch(r"(hold|song)-(\d+)", item[0]) if len(item) == 1 else None
+    return f"{found[1]}-{int(found[2]) // 100}" if found else None
+
+
+def songs_of(items):
+    """Nummern der Titel, aufeinander folgende Teile eines Lieds zusammen: [[0, 1, 2], [3], [4, 5]]"""
+    out, before = [], None
+    for index, item in enumerate(items):
+        song = song_of(item)
+        if song and song == before:
+            out[-1].append(index)
+        else:
+            out.append([index])
+        before = song
+    return out
+
+
 def mix(entry, dice):
     """Eine Reihenfolge fuer die Zeit, in der das Telefon klingelt. Danach beginnt sie von vorn."""
     def order(items, how, first=False):
         items = list(items)
+        if how == "songs":
+            songs = songs_of(items)
+            dice.shuffle(songs)
+            return [items[i] for song in songs for i in song]
         if how == "shuffle":
             head = [items.pop(0)] if first else []
             dice.shuffle(items)
@@ -621,6 +644,11 @@ def render_lists(config):
             yield f"{name}_{i}={'&'.join(item)}\n"
     for number, entry in enumerate(config["lists"], 1):
         yield from pool(f"L{number}", entry, entry["first"])
+        if entry["order"] == "songs":  # G: die Lieder, dahinter die Nummern ihrer Teile
+            songs = songs_of(entry["items"])
+            yield f"L{number}G={'&'.join(str(i) for i in range(1, len(songs) + 1))}\n"
+            for i, song in enumerate(songs, 1):
+                yield f"L{number}G_{i}={'&'.join(str(part + 1) for part in song)}\n"
         yield f"L{number}E={len(entry['inserts'])}\n"
         for k, insert in enumerate(entry["inserts"], 1):
             yield from pool(f"L{number}E{k}", insert)
