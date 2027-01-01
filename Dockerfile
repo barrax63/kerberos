@@ -57,6 +57,7 @@ RUN wget "https://downloads.asterisk.org/pub/telephony/asterisk/asterisk-${ASTER
     make menuselect.makeopts && \
     # Disable modules for lean IVR-only build (keeping only PJSIP + alaw/ulaw/g722)
     menuselect/menuselect \
+      --disable BUILD_NATIVE \
       --disable res_config_pgsql \
       --disable res_config_ldap \
       --disable res_config_odbc \
@@ -161,6 +162,9 @@ RUN wget "https://downloads.asterisk.org/pub/telephony/asterisk/asterisk-${ASTER
       --disable format_h263 \
       --disable format_h264 \
       menuselect.makeopts && \
+    # BUILD_NATIVE optimizes for the processor of the machine that builds. The published image has to
+    # run on others as well, where Asterisk would stop with "Illegal instruction".
+    ! grep '^MENUSELECT_CFLAGS=.*BUILD_NATIVE' menuselect.makeopts && \
     # Compile using all available CPU cores
     make -j"$(nproc)" && \
     # Install the compiled binaries and modules
@@ -174,6 +178,12 @@ RUN wget "https://downloads.asterisk.org/pub/telephony/asterisk/asterisk-${ASTER
     # Clean up build sources to keep builder stage smaller
     cd /usr/src && \
     rm -rf asterisk-20.* asterisk-${ASTERISK_VERSION}.tar.gz
+
+# The same for everything that came along: no AVX (amd64) and no SVE (arm64), not every processor has them.
+RUN objdump -d /usr/sbin/asterisk /usr/lib/libasterisk*.so* /usr/lib/asterisk/modules/*.so > /tmp/code && \
+    [ "$(wc -l < /tmp/code)" -gt 100000 ] && \
+    ! grep -m 3 -E '%[yz]mm[0-9]|[[:space:]]z[0-9]+\.[bhsd]' /tmp/code && \
+    rm /tmp/code
 
 
 # =============================================================================
