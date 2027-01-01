@@ -1,3 +1,5 @@
+# Reached through Cloudflare. For other ways see docker-compose.lan.yml and docker-compose.proxy.yml.
+
 # Names the volumes too. Renaming it would start with an empty phone system.
 name: asterisk
 
@@ -16,7 +18,7 @@ networks:
   main:
     driver: bridge
     internal: true
-  # nginx + cloudflared, outbound to the Cloudflare edge
+  # nginx + whatever is in front of it: cloudflared (outbound to the Cloudflare edge) or caddy
   edge:
     driver: bridge
 
@@ -144,7 +146,7 @@ services:
           memory: 32M
     logging: *default-logging
 
-  # ---- nginx reverse proxy (plain HTTP, TLS ends at the Cloudflare edge) ----
+  # ---- nginx reverse proxy (plain HTTP, TLS ends in front of it) ----
   nginx:
     <<: *security-baseline
     image: nginx:stable-alpine
@@ -160,6 +162,7 @@ services:
       - TZ=${TZ:-Europe/Berlin}
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/visitor/cloudflare.conf:/etc/nginx/visitor.conf:ro
       # Recordings are delivered by nginx after the web UI has checked the login
       - asterisk_recordings:/opt/asterisk/recordings:ro
     # CHOWN/SETUID/SETGID: master process drops privileges to the nginx user.
@@ -200,7 +203,8 @@ services:
       - /tmp:noexec,nosuid,nodev,size=64m
     environment:
       - TZ=${TZ:-Europe/Berlin}
-      - TUNNEL_TOKEN=${CLOUDFLARED_TUNNEL_TOKEN:?CLOUDFLARED_TUNNEL_TOKEN must be set in .env}
+      # Required, unless COMPOSE_FILE selects another way. Then this service does not start
+      - TUNNEL_TOKEN=${CLOUDFLARED_TUNNEL_TOKEN:-${COMPOSE_FILE:?CLOUDFLARED_TUNNEL_TOKEN must be set in .env}}
     command: tunnel --metrics 127.0.0.1:60123 --loglevel info --no-autoupdate run
     depends_on:
       nginx:

@@ -11,6 +11,7 @@ import anlage
 import ansagen
 import lists
 import post
+import server
 
 GOOD = {**post.EMPTY, "on": True, "host": "smtp.example.org", "user": "anna", "from": "haus@example.org", "to": ["du@example.org"], "link": "https://kerberos.example.org"}
 
@@ -40,6 +41,15 @@ class Mail(unittest.TestCase):
             with open(post.CALLS, "a") as f:
                 f.write(f"{int(end) - seconds - 10},unbekannt,{'+' + number if number else ''},{seconds + 11},,,17.5,(g722),,0/1/0/1/0/0,1,voicemail\n")
         return name
+
+    def test_log_with_and_without_the_last_column(self):
+        with open(post.CALLS, "w") as f:
+            f.write("1000,unbekannt,+49441123,30,,,17.5,(g722),,0/1/0/1/0/0,1,voicemail\n2000,unbekannt,+49441123,30,,,17.6,(g722),,0/1/0/1/0/0,1,voicemail,1\n"
+                    "3000,unbekannt,+49441123,1,,,17.7,(g722),,0/1/0/1/0/0,1,voicemail,\n")
+        with mock.patch.object(server, "CALLS", post.CALLS):
+            self.assertEqual([(c["start"], c["voicemail"]) for c in server.calls()], [(3000, False), (2000, True), (1000, None)])
+        for start in (1000, 2000):
+            self.assertEqual(post.call_of("+49441123", start + 10)[0], str(start))
 
     def start(self, **more):
         post.save({**GOOD, **more}, "geheim")

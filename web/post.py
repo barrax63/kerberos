@@ -171,7 +171,7 @@ def call_of(number, start):
     except OSError:
         return None
     for row in reversed(rows):
-        if len(row) == 12 and row[0].isdigit() and row[3].isdigit() and row[2] == number and int(row[0]) - 5 <= start <= int(row[0]) + int(row[3]) + 5:
+        if len(row) in (12, 13) and row[0].isdigit() and row[3].isdigit() and row[2] == number and int(row[0]) - 5 <= start <= int(row[0]) + int(row[3]) + 5:
             return row
     return None
 

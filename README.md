@@ -18,7 +18,7 @@ The phone system is Asterisk 20. In the web UI you build the call flows, record 
 ```text
 Phone network ── FRITZ!Box ── asterisk (host network) ── internal phone (**610)
                                   │ helper socket, shared volumes
-Browser ── Cloudflare (HTTPS) ── cloudflared ── nginx ── web (Kerberos)
+Browser ── HTTPS: Cloudflare, home network or your own proxy ── nginx ── web (Kerberos)
 ```
 
 | Service | Task |
@@ -26,7 +26,8 @@ Browser ── Cloudflare (HTTPS) ── cloudflared ── nginx ── web (Ke
 | `asterisk` | Asterisk 20, built from source, and the helper for the web UI |
 | `web` | Kerberos. Unprivileged, read-only, no internet access |
 | `nginx` | Limits requests, determines the visitor's address, delivers recordings |
-| `cloudflared` | Tunnel to Cloudflare, the only way to the web UI |
+| `cloudflared` | Tunnel to Cloudflare, if you choose [this way](#3-choose-how-to-reach-kerberos) |
+| `caddy` | HTTPS in the home network, if you choose that way instead |
 
 | Volume | Content |
 | --- | --- |
@@ -35,6 +36,7 @@ Browser ── Cloudflare (HTTPS) ── cloudflared ── nginx ── web (Ke
 | `asterisk_asterisk_logs` | Call log, call events, security log |
 | `asterisk_asterisk_data` | Announcements, music and ads added in Kerberos |
 | `asterisk_agent_storage` | Socket between `asterisk` and `web`, no data |
+| `asterisk_caddy_data` | Certificate for the home network |
 
 Reference for the configuration files and the security design: [config/README.md](config/README.md).
 
@@ -44,7 +46,6 @@ Reference for the configuration files and the security design: [config/README.md
 
 - Linux host in the same network as the FRITZ!Box, with Docker Engine and the Compose plugin. Runs on a Raspberry Pi 5
 - FRITZ!Box with a phone number for Asterisk. **Asterisk answers every call to this number**, so do not use one that other phones should ring for directly
-- Cloudflare account with a domain
 - Authenticator app for the second factor
 
 ### 2. FRITZ!Box
@@ -56,12 +57,71 @@ Reference for the configuration files and the security design: [config/README.md
 
 Do not forward any port in the FRITZ!Box.
 
-### 3. Cloudflare
+### 3. Choose how to reach Kerberos
+
+Kerberos always needs HTTPS. You can change the way later, all settings stay.
+
+| | Reachable | You need |
+| --- | --- | --- |
+| a) Cloudflare | from everywhere | Cloudflare account with a domain |
+| b) Home network | at home, or from outside over the VPN of the FRITZ!Box | nothing |
+| c) Your own reverse proxy | as your proxy decides | Reverse proxy with HTTPS on this host |
+
+#### a) Cloudflare
 
 1. Zero Trust dashboard → **Networks → Tunnels** → create a tunnel of type Cloudflared and copy its token.
 2. Add a public hostname to the tunnel with the service `http://nginx:8080`.
 3. For the domain, turn on **SSL/TLS → Edge Certificates → Always Use HTTPS**.
 4. Recommended: put a Cloudflare Access policy in front of the hostname. Then only people you allow see the login page at all.
+5. In `.env` (step 5), enter the token as `CLOUDFLARED_TUNNEL_TOKEN`.
+
+#### b) Home network
+
+1. In the FRITZ!Box under **Home Network → Network**, let the host always have the same IPv4 address.
+2. In `.env` (step 5), delete `CLOUDFLARED_TUNNEL_TOKEN` and enter this address:
+
+   ```bash
+   COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml
+   KERBEROS_ADDRESS=192.168.178.10
+   ```
+
+   A name like `raspberrypi.fritz.box` works as well, but then only the name, not the address. If port 443 is taken, set `KERBEROS_PORT`.
+3. Open `https://192.168.178.10` after the start. The browser warns, because it does not know the certificate. To get rid of the warning, copy the certificate from the host and install it on your devices as a trusted authority:
+
+   ```bash
+   docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt kerberos.crt
+   ```
+
+Do not forward the port in the FRITZ!Box. For access from outside, use its WireGuard VPN. On a server with a public address, use a) or c): Docker opens published ports past UFW.
+
+#### c) Your own reverse proxy
+
+1. In `.env` (step 5), delete `CLOUDFLARED_TUNNEL_TOKEN` and enter:
+
+   ```bash
+   COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml
+   ```
+
+2. Point the proxy to `http://127.0.0.1:8080`, or the port from `KERBEROS_PORT`. Only programs on this host can reach it.
+3. The proxy must pass on `Host`, and add the visitor's address to `X-Forwarded-For`, otherwise all visitors share one login lock. Caddy does both by itself:
+
+   ```text
+   kerberos.example.org {
+       reverse_proxy 127.0.0.1:8080
+   }
+   ```
+
+   nginx needs this:
+
+   ```nginx
+   location / {
+       proxy_pass http://127.0.0.1:8080;
+       proxy_set_header Host $http_host;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+       client_max_body_size 6m;
+   }
+   ```
 
 ### 4. Get the code
 
@@ -77,7 +137,12 @@ chmod 600 .env
 | Variable | Value |
 | --- | --- |
 | `TZ` | Time zone |
-| `CLOUDFLARED_TUNNEL_TOKEN` | Token of the tunnel |
+| `CLOUDFLARED_TUNNEL_TOKEN` | Way a): token of the tunnel |
+| `COMPOSE_FILE` | Ways b) and c): selects the way, see step 3 |
+| `KERBEROS_ADDRESS` | Way b): address or name of this host |
+| `KERBEROS_PORT` | Ways b) and c): another port, if the usual one is taken |
+
+To change the way later, edit these lines and run `docker compose up -d --remove-orphans`. Coming from Cloudflare, also run `docker compose rm -sf cloudflared`.
 
 ### 6. Firewall
 
@@ -88,14 +153,14 @@ sudo ufw allow from 192.168.178.1 to any port 5060 proto udp comment 'asterisk s
 sudo ufw allow from 192.168.178.1 to any port 10000:20000 proto udp comment 'asterisk rtp'
 ```
 
-The web UI needs no rule, it publishes no port.
+The web UI needs no rule.
 
 ### 7. Start
 
 ```bash
 docker compose pull      # ready-made images for amd64 and arm64, for example a Raspberry Pi
 docker compose up -d
-docker compose ps        # all four services must become "healthy"
+docker compose ps        # all services must become "healthy"
 ```
 
 Then create your login. The link for this is in the log, works once, and belongs to nobody else:
@@ -104,11 +169,11 @@ Then create your login. The link for this is in the log, works once, and belongs
 docker compose logs web | grep adresse/first | tail -1
 ```
 
-Put your public hostname in front of it, open it in the browser, and choose user name, password and authenticator app.
+Put the address of your Kerberos in front of it, open it in the browser, and choose user name, password and authenticator app.
 
 ### 8. Connect and check
 
-1. Open your public hostname and log in with password and TOTP code.
+1. Open Kerberos and log in with password and TOTP code.
 2. *Einrichtung → Anschlüsse → +*: enter the address of the FRITZ!Box, and user name and password of the IP telephone. Then *Veröffentlichen*, with a fresh TOTP code.
 3. **Administration**: "Connected" to the FRITZ!Box, and a response time after about half a minute. The interface is in German: *Verwaltung*, *Verbunden*.
 4. Call from a mobile phone. The internal phone must ring, and the call appears under *Live* and *Anrufe*.
@@ -278,7 +343,7 @@ Edit the file in `config/` and commit it, then `docker compose build && docker c
 
 ### Playlists
 
-*Einrichtung → Wiedergabelisten*. A list contains music, ads and announcements. They play in order, or shuffled without repetition: either whole songs, each caller starting with a different one than the caller before, or all parts of all songs mixed. In between, up to four groups can be mixed in, for example an ad after every title, or "You are caller number three" after every second one. A title can consist of several files that always play together.
+*Einrichtung → Wiedergabelisten*. A list contains music, ads and announcements. If a phone is not picked up in time, music stops at once, but an ad or announcement that is playing finishes first. They play in order, or shuffled without repetition: either whole songs, each caller starting with a different one than the caller before, or all parts of all songs mixed. In between, up to four groups can be mixed in, for example an ad after every title, or "You are caller number three" after every second one. A title can consist of several files that always play together.
 
 A list can be used in several flows and blocks. Within a call it continues where it stopped.
 
@@ -306,7 +371,7 @@ Start with the state and the logs:
 
 ```bash
 docker compose ps
-docker compose logs --tail 50 asterisk web nginx cloudflared
+docker compose logs --tail 50
 docker compose exec asterisk asterisk -rx "pjsip show registrations"   # must say "Registered"
 docker compose exec asterisk asterisk -rvvv                            # live console, leave with "exit"
 ```
@@ -317,16 +382,17 @@ docker compose exec asterisk asterisk -rvvv                            # live co
 | Calls do not arrive | Registration (above), firewall rules for UDP 5060, number assigned to the IP telephone. The log shows `PFAD …` for every call that arrives |
 | Registration fails | User name, password and address in Kerberos under *Einrichtung → Anschlüsse* |
 | Call connects but there is no sound | Firewall rule for UDP 10000–20000 |
-| Caller hears silence instead of music | `asterisk -rx "moh show classes"` must list classes named `warte-<letters>-1` to `-12` |
+| Caller hears silence instead of music | `asterisk -rx "moh show classes"` must list classes named `warte-<letters>-1` to at least `-12` |
 | Whitelist or blacklist has no effect | The log line `PFAD …` shows the number as Asterisk sees it. It must match the list entry |
 | "Asterisk hat die neue Einrichtung nicht übernommen" | `docker compose logs asterisk`. An old `extensions.conf` in the volume lacks the `#include` at the end, see [Which configuration wins?](#which-configuration-wins) |
 | Cloudflare error page 502 or 1033 | `docker compose ps`. 1033: `cloudflared` is not connected, check the token. 502: public hostname must point to `http://nginx:8080` |
+| Home network: the browser shows an empty page or a connection error | Use exactly the address from `KERBEROS_ADDRESS`, with `https://` in front |
 | "Kerberos ist noch nicht eingerichtet" | Open the link from `docker compose logs web \| grep adresse/first \| tail -1` |
 | "Der Zugang in der .env ist unvollständig" | `docker compose logs web` names the invalid variable |
 | "Zu viele Versuche" | Wait, or lift the lock with `docker compose restart web` |
 | TOTP code is always wrong | The clocks of phone and host must agree: `timedatectl` |
 | Lost password or authenticator | See [above](#lost-password-or-authenticator) |
-| No internet | Calls and lists keep working, only Kerberos is unreachable |
+| No internet | Calls and lists keep working. Kerberos is only reachable if you chose the home network |
 
 ## Uninstall
 
@@ -335,7 +401,7 @@ docker compose down                 # stops everything, keeps all data
 docker compose down -v --rmi all    # also deletes lists, recordings, logs and images for good
 ```
 
-Then remove the firewall rules, the IP telephone on the FRITZ!Box and the tunnel at Cloudflare.
+Then remove the firewall rules, the IP telephone on the FRITZ!Box and the tunnel at Cloudflare, if you have one.
 
 ## Legal note
 

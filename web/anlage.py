@@ -30,6 +30,7 @@ MAX_LINES = 5
 SCHEMA, KEEP, MAX_BYTES = 7, 50, 200 * 1024
 ROUTES = {"whitelist": "Whitelist", "blacklist": "Blacklist", "unbekannt": "Alle anderen"}
 NOTICES = re.compile(r"record-warning|hinweis-[0-9a-f]{8}")  # Ansagen, die auf die Aufzeichnung hinweisen, siehe ansagen.py
+NOW = "${STRFTIME(,,%s.%3q)}"  # EPOCH mit Bruchteilen, damit ein Spot nicht kurz vor Schluss abbricht
 MIXES, MAX_MIXES, MAX_CLASSES = 12, 60, 600  # Mischungen je Wiedergabeliste mindestens und hoechstens, insgesamt (auch fuer alte Anrufe)
 ORDERS = {"songs": "zufällig, Lieder am Stück", "list": "der Reihe nach", "shuffle": "zufällig", "once": "der Reihe nach, nur einmal"}
 MAX_STEPS, MAX_DEPTH = 200, 4
@@ -628,6 +629,26 @@ def mixes(config):
     return out
 
 
+def length(name):
+    """Sekunden eines Titels, 0 wenn er fehlt."""
+    try:
+        return os.path.getsize(f"{SOUNDS}/{name}.alaw") / 8000
+    except OSError:
+        return 0
+
+
+def ring_time(titles, seconds):
+    """So lange klingelt es mit dieser Mischung: Musik darf abbrechen, ein Spot oder eine Ansage laeuft zu Ende."""
+    lengths, now = [length(t) for t in titles], 0
+    if not titles or not all(lengths):
+        return seconds
+    while True:
+        for title, long in zip(titles, lengths):
+            now += long
+            if now >= seconds:
+                return seconds if re.match("hold-|song-", title) else round(now, 2)
+
+
 def read_music():
     """Mischungen, die schon in der Datei stehen. Alte Anrufe verweisen auf ihre Namen."""
     found, name = {}, None
@@ -657,6 +678,7 @@ def render_lists(config):
         yield f"{name}={'&'.join(str(i) for i in range(1, len(group['items']) + 1))}\n{name}O={group['order']}\n{name}A={int(first)}\n"
         for i, item in enumerate(group["items"], 1):
             yield f"{name}_{i}={'&'.join(item)}\n"
+    ready = mixes(config)
     for number, entry in enumerate(config["lists"], 1):
         yield from pool(f"L{number}", entry, entry["first"])
         if entry["order"] == "songs":  # G: die Lieder, dahinter die Nummern ihrer Teile
@@ -664,6 +686,10 @@ def render_lists(config):
             yield f"L{number}G={'&'.join(str(i) for i in range(1, len(songs) + 1))}\n"
             for i, song in enumerate(songs, 1):
                 yield f"L{number}G_{i}={'&'.join(str(part + 1) for part in song)}\n"
+        # R<Sekunden>: je Mischung, wie lange es klingelt
+        for seconds in sorted({s["seconds"] for flow in config["flows"] for s in every_step(flow) if s["type"] == "ring" and s["list"] == entry["id"]}):
+            name = class_name(entry)
+            yield f"L{number}R{seconds}={'&'.join(str(ring_time(ready[f'{name}-{n}'], seconds)) for n in range(1, mix_count(entry) + 1))}\n" if f"{name}-1" in ready else ""
         yield f"L{number}E={len(entry['inserts'])}\n"
         for k, insert in enumerate(entry["inserts"], 1):
             yield from pool(f"L{number}E{k}", insert)
@@ -774,8 +800,8 @@ def render_dialplan(config, version):
                         # Reihum, nach einem Neustart von Asterisk ab einer zufaelligen Stelle
                         context.add(f'Set(GLOBAL(RUNDE_{pool})=${{IF($["${{GLOBAL(RUNDE_{pool})}}"=""]?${{RAND(1,{many})}}:$[0${{GLOBAL(RUNDE_{pool})}}%{many}+1])}})')
                         context.add(f"Set(ABLAUF={music}-${{GLOBAL(RUNDE_{pool})}})")
-                        context.add(f"Set(ENDE=$[${{EPOCH}}+{step['seconds']}])")
-                        context.add(f"Dial({target},$[${{ENDE}}-${{EPOCH}}],m(${{ABLAUF}})U(telefoncodec))", f"klingeln{n}")
+                        context.add(f"Set(ENDE=$[{NOW}+${{CUT({pool}R{step['seconds']},&,${{GLOBAL(RUNDE_{pool})}})}}])")
+                        context.add(f"Dial({target},$[${{ENDE}}-{NOW}],m(${{ABLAUF}})U(telefoncodec))", f"klingeln{n}")
                         # Beendet die Fritzbox das Klingeln vorzeitig, klingelt es weiter bis zum Ende der Wartezeit
                         context.add(f'GotoIf($["${{DIALSTATUS}}"="NOANSWER" & ${{ENDE}}-${{EPOCH}}>5]?klingeln{n})')
                     else:

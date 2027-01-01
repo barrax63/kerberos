@@ -225,7 +225,8 @@
     const way = flowOf(call), message = recordingOf(call);
     if (message?.voicemail && message.seconds >= 2) return ["Nachricht hinterlassen", message.seconds];
     if (isHotline(call)) return [way.name, call.seconds];
-    if (way.voicemail && !call.result) return ["Keine Nachricht hinterlassen", call.seconds];
+    // Aeltere Anrufe wissen nicht, ob die Voicemail dran war. Ohne Telefon im Ablauf gibt es nur sie
+    if (call.voicemail || (way.voicemail && !way.ring && !call.result)) return ["Keine Nachricht hinterlassen", call.seconds];
     const texts = { ANSWER: "Angenommen", BUSY: "Besetzt oder abgelehnt", NOANSWER: "Nicht angenommen", CANCEL: "Hat beim Klingeln aufgelegt", "": "Hat vor dem Klingeln aufgelegt" };
     return [texts[call.result] ?? "Telefon nicht erreichbar", call.result === "ANSWER" ? call.talk : call.seconds];
   }
@@ -429,7 +430,7 @@
       const phase = () => { const seg = flow.heard[flow.heard.length - 1], open = (l) => l.some(([a, b]) => b >= flow.end - 0.01); return open(flow.talks) ? "Im Gespräch" : open(flow.rings) ? "Es klingelt" : seg && seg.end >= flow.end - 0.3 ? KINDS[seg.kind] : flow.record?.voicemail ? "Spricht auf die Voicemail" : isHotline(call) ? "Wartet auf Eingabe" : "Wird verbunden"; };
       const spots = flow ? flow.heard.filter((x) => x.kind === "spot").length : 0;
       root.append(h("div", { class: "status five" }, cell("Dauer", clock(flow ? flow.end : call.seconds), `${time(start)} Uhr`),
-        flowOf(call).voicemail && !flow?.rings.length ? cell("Nachricht", flow?.record ? clock(Math.max(0, flow.end - flow.record.start)) : "–", flow?.record ? live ? "wird aufgenommen" : "ab dem Signalton" : "keine hinterlassen") :
+        (call.voicemail || flow?.record?.voicemail || (flowOf(call).voicemail && !flowOf(call).ring)) && !flow?.rings.length ? cell("Nachricht", flow?.record ? clock(Math.max(0, flow.end - flow.record.start)) : "–", flow?.record ? live ? "wird aufgenommen" : "ab dem Signalton" : "keine hinterlassen") :
         isHotline(call) ? cell("Gehörte Spots", spots, "während des Anrufs") : cell("Bis zum Abheben", flow?.talks.length ? clock(flow.talks[0][0]) : "–", flow?.talks.length ? `Gespräch ${clock(flow.talks[0][1] - flow.talks[0][0])}` : live ? "Noch nicht abgehoben" : text),
         cell("Paketverlust", loss(q) === null || !q ? "–" : `${loss(q).toLocaleString("de-DE")} %`, q ? "Leitung zum Anrufer" : live ? "Nach dem Anruf" : "Nicht gemessen"), cell("Jitter", q ? `${q.jitter.toLocaleString("de-DE")} ms` : "–", q ? "Leitung zum Anrufer" : live ? "Nach dem Anruf" : "Nicht gemessen"),
         live ? cell("Zustand", phase()) : cell("Aufgelegt von", enders[flow?.hangup] || "–", flow ? clockAt(flow.zero, flow.end) : "")));
@@ -1014,7 +1015,7 @@
     list.append(empty("Ansagen werden geladen …"));
     const take = (d) => { sounds = d.sounds; if (!gone) update(); };
     request("/api/sounds").then((d) => { take(d); if (!gone) enter(); }).catch((err) => { if (!gone) list.replaceChildren(empty(err.message)); });
-    const GROUPS = [["Ansagen", (x) => x.kind === "ansage"], ["Spots", (x) => x.kind === "spot"], ["Musik", (x) => x.kind === "musik"], ["Signalton", (x) => x.kind === "technik"]];
+    const GROUPS = [["Ansagen", (x) => x.kind === "ansage"], ["Spots", (x) => x.kind === "spot"], ["Musik", (x) => x.kind === "musik"]];
     // Die Stuecke eines Lieds stehen in einer Zeile
     const joined = () => { const out = [], sets = {}; for (const x of sounds) { const m = x.kind === "musik" && x.name.match(/^(hold|song)-(\d+)$/); if (!m) { out.push(x); continue; } const key = `${m[1]}-${Math.floor(m[2] / 100)}`; if (!sets[key]) { sets[key] = { ...x, name: key, label: x.label.replace(/, Teil \d+$/, ""), seconds: 0, parts: [] }; out.push(sets[key]); } const all = sets[key]; all.parts.push(x.name); all.seconds += x.seconds; all.used = [...new Set([...all.used, ...x.used])]; } for (const x of Object.values(sets)) x.parts.sort((a, b) => a.split("-")[1] - b.split("-")[1]); return out; };
     const face = (button, on) => { button.replaceChildren(icon(on ? "stop" : "play")); button.title = on ? "Beenden" : "Anhören"; button.setAttribute("aria-label", button.title); };
@@ -1095,7 +1096,7 @@
         out.push(h("div", { class: "group" }, title), h("ul", { class: "rows" }, some.map((x) => h("li", { class: "row-sound" }, soundButton(x),
           h("div", { class: "who" }, h("strong", {}, x.label), x.text && h("span", {}, x.text), h("small", { class: "dim" }, [x.used.length ? `Zu hören in: ${x.used.join(", ")}` : "Nicht verwendet", x.notice && "Hinweis auf die Aufzeichnung"].filter(Boolean).join(" · "))),
           h("span", { class: "num dim" }, clock(Math.max(1, Math.round(x.seconds)))),
-          h("div", { class: "tools" }, x.kind !== "technik" && iconButton("edit", "Name und Text bearbeiten", () => editSound(x)), x.kind !== "technik" && iconButton("trash", "Löschen", () => removeSound(x), "delete"))))));
+          h("div", { class: "tools" }, iconButton("edit", "Name und Text bearbeiten", () => editSound(x)), iconButton("trash", "Löschen", () => removeSound(x), "delete"))))));
       }
       list.replaceChildren(...(out.length ? out : [empty("Keine Ansage passt dazu.")]));
     };

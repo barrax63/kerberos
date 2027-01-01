@@ -1,0 +1,37 @@
+# HTTPS in the home network, see docker-compose.lan.yml. The certificate comes from an
+# authority of its own in the volume caddy_data, nothing is requested on the internet.
+{
+	admin off
+	skip_install_trust
+	persist_config off
+	auto_https disable_redirects
+	# Browsers do not name the host when the address is an IP
+	default_sni {$KERBEROS_ADDRESS}
+	servers {
+		protocols h1 h2
+	}
+	pki {
+		ca local {
+			name "Kerberos"
+			root_cn "Kerberos Heimnetz"
+			intermediate_lifetime 3000d
+		}
+	}
+}
+
+# Any other name gets no answer
+https://{$KERBEROS_ADDRESS}:8443 {
+	tls {
+		issuer internal {
+			lifetime 365d
+		}
+	}
+	# Sets X-Forwarded-For and -Proto itself, whatever the visitor sends
+	reverse_proxy nginx:8080
+}
+
+# Container healthcheck only
+http://127.0.0.1:8081 {
+	bind 127.0.0.1
+	respond 200
+}
