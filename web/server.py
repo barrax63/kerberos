@@ -25,6 +25,7 @@ import struct
 import sys
 import threading
 import time
+import zipfile
 from datetime import datetime, timezone
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler
@@ -35,6 +36,7 @@ import ansagen
 import benutzer
 import post
 import sprache
+import system
 from lists import LISTS, clean_name, load, normalize, render
 from sprache import tr
 
@@ -52,7 +54,8 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 PATHS = (*LISTS, "unbekannt")
 MAX_BODY = 4096
-BIG_BODIES = {"/api/config/draft": anlage.MAX_BYTES + 4096, "/api/config/check": anlage.MAX_BYTES + 4096, "/api/sounds/add": ansagen.MAX_WAV * 4 // 3 + 8192}
+BIG_BODIES = {"/api/config/draft": anlage.MAX_BYTES + 4096, "/api/config/check": anlage.MAX_BYTES + 4096, "/api/sounds/add": ansagen.MAX_WAV * 4 // 3 + 8192,
+              "/api/sounds/restore": ansagen.MAX_WAV * 4 // 3 + 8192, "/api/lists/import": anlage.MAX_BYTES}
 # Was ein Benutzer darf. Jede Adresse in GET_RIGHTS und POST_RIGHTS verlangt genau eines davon.
 RIGHTS = {"calls": "Anrufe und Live sehen", "lists": "Anruflisten ändern", "recordings": "Aufnahmen und live hören",
           "delete": "Aufnahmen löschen", "admin": "Verwaltung und Sicherheitsprotokoll", "config": "Einrichtung sehen und Entwürfe ändern",
@@ -60,9 +63,9 @@ RIGHTS = {"calls": "Anrufe und Live sehen", "lists": "Anruflisten ändern", "rec
 ROLES = {"verwalter": frozenset(RIGHTS), "bedienung": frozenset({"calls", "lists", "recordings"}), "ansicht": frozenset({"calls"})}
 GET_RIGHTS = (("/api/state", None), ("/api/admin", "admin"), ("/api/live/audio/", "recordings"), ("/api/live", "calls"),
               ("/api/calls/", "calls"), ("/lists/listen.conf", "lists"), ("/recordings/file/", "recordings"),
-              ("/api/config/export", "config"), ("/api/config", "config"),
+              ("/api/config/export", "config"), ("/api/backup", "publish"), ("/api/config", "config"),
               ("/api/sounds/file/", "config"), ("/api/sounds", "config"), ("/api/users", "users"))
-POST_RIGHTS = {"/api/logout": None, "/api/logout-all": "admin", "/api/lists": "lists", "/api/recordings/delete": "delete",
+POST_RIGHTS = {"/api/logout": None, "/api/logout-all": "admin", "/api/lists": "lists", "/api/lists/import": "publish", "/api/system": "publish", "/api/sounds/restore": "publish", "/api/recordings/delete": "delete",
                "/api/config/draft": "config", "/api/config/check": "config", "/api/config/discard": "config", "/api/config/restore": "config", "/api/config/publish": "publish",
                "/api/sounds/add": "config", "/api/sounds/edit": "config", "/api/sounds/delete": "config",
                "/api/mail/save": "publish", "/api/mail/test": "publish",
@@ -139,6 +142,52 @@ def change_list(form):
         elif get("action") != "delete":
             raise UserError(tr("Unbekannte Aktion"))
         agent(save=data)
+
+
+def import_lists(form):
+    """Anruflisten aus einer Sicherung: kommen dazu, was hier schon steht, bleibt."""
+    with LOCK:
+        data = load()
+        for key in LISTS:
+            entries = form.get(key)
+            if not isinstance(entries, dict) or len(entries) > 20000:
+                raise UserError(tr("Das ist keine Sicherung von Kerberos."))
+            for raw, name in entries.items():
+                number = normalize(raw)
+                if number and not any(number in known for known in data.values()):
+                    data[key][number] = clean_name(str(name)) or tr("Ohne Namen")
+        agent(wait=20, save=data)
+
+
+class Pipe:
+    """Schreibt eine ZIP-Datei direkt in die Antwort, ohne sie vorher irgendwo abzulegen."""
+    def __init__(self, out):
+        self.out, self.at = out, 0
+
+    def write(self, data):
+        self.out.write(data)
+        self.at += len(data)
+        return len(data)
+
+    def tell(self):
+        return self.at
+
+    def flush(self):
+        self.out.flush()
+
+
+def write_backup(out):
+    """Einrichtung, Anruflisten und Ansagen. Nicht darin: Aufnahmen, Kennwoerter, Benutzer und das Postfach."""
+    current, names = anlage.active(), sorted(anlage.available() - {"beep"})
+    known = ansagen.meta()
+    with zipfile.ZipFile(Pipe(out), "w", zipfile.ZIP_STORED) as z:
+        for name, value in (("kerberos.json", current["config"]), ("listen.json", load()),
+                            ("ansagen.json", {n: {"label": str(known.get(n, {}).get("label", n)), "text": str(known.get(n, {}).get("text", ""))} for n in names})):
+            z.writestr(name, anlage.dump(value))
+        for name in names:
+            for codec_ in ansagen.CODECS:
+                with open(ansagen.target(name, codec_), "rb") as f:
+                    z.writestr(f"ansagen/{name}.{codec_}", f.read())
 
 
 def list_difference(before, after):
@@ -645,12 +694,12 @@ def known_passwords():
 
 def config_state():
     """Alles fuer die Seite Einrichtung."""
-    current, draft, known = anlage.active(), anlage.draft(), texts()
+    current, draft, known, secrets_ = anlage.active(), anlage.draft(), texts(), known_passwords()
     label = lambda name: known[name][0] if name in known else tr("Ohne Namen") + ", Teil 1" if ansagen.kind(name) == "musik" else name
     view = lambda entry: entry and {**entry, "about": anlage.describe(entry["config"], label)}
-    return {"active": view(current), "draft": view(draft), "problems": anlage.problems(draft["config"], known_passwords()) if draft else [],
+    return {"active": view(current), "draft": view(draft), "problems": anlage.problems(draft["config"], secrets_) if draft else [], "passwords": secrets_ or [],
             "sounds": [{k: s[k] for k in ("name", "label", "kind", "notice")} for s in sound_list() if s["kind"] in ("ansage", "spot", "musik")],
-            "mail": post.view(),
+            "mail": post.view(), "system": {**system.settings(), "countries": list(system.COUNTRIES), "keeps": system.KEEP},
             "versions": [{**{k: v[k] for k in ("version", "time", "user")}, "note": tr(v["note"]) if v["note"] == "Grundeinrichtung" else v["note"]} for v in anlage.versions()]}
 
 
@@ -712,8 +761,10 @@ def flow_facts(config):
 
 def state(account):
     data, may, current = load(), account.rights, anlage.active()
+    chosen = system.settings()
     return {
         "me": {"name": account.name, "rights": sorted(may)},
+        "keep": chosen["keep"], "country": [chosen["country"], system.COUNTRIES[chosen["country"]]],
         "lists": {k: [{"number": n, "name": v} for n, v in data[k].items()] for k in LISTS},
         "calls": calls() if "calls" in may else [],
         "month": month(os.stat(CALLS).st_mtime_ns, time.time() // 3600) if "calls" in may and os.path.exists(CALLS) else [],
@@ -1140,6 +1191,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(raw)
 
+    def changes(self, value, have):
+        """Der ganze Stand nur, wenn er sich geaendert hat: Die Seite fragt alle 15 Sekunden."""
+        status = value.pop("status")
+        tag = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
+        self.json(200, {"tag": tag, "status": status, **({} if have == tag else value)})
+
     def json(self, code, value):
         self.reply(code, json.dumps(value, ensure_ascii=False), "application/json; charset=utf-8")
 
@@ -1294,7 +1351,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ("/calls", "/lists", "/recordings", "/admin", "/live", "/setup", "/sounds"):
             self.reply(302, Location=path + "/")
         elif path == "/api/state":
-            self.json(200, state(signed_in))
+            self.changes(state(signed_in), parse_qs(query).get("have", [""])[0])
         elif path == "/api/config":
             self.json(200, config_state())
         elif path == "/api/users":
@@ -1311,6 +1368,18 @@ class Handler(BaseHTTPRequestHandler):
             if self.audit_or_refuse("config-export", version=str(current["version"])):
                 self.reply(200, anlage.dump(current["config"]), "application/json; charset=utf-8",
                            Content_Disposition=f'attachment; filename="kerberos-version-{current["version"]}.json"')
+        elif path == "/api/backup":
+            if not anlage.active():
+                return self.json(404, {"error": tr("Es gibt noch keine Einrichtung.")})
+            if self.audit_or_refuse("backup-export"):
+                self.send_response(200)
+                for k, v in (("Content-Type", "application/zip"), ("Cache-Control", "no-store"), ("X-Accel-Buffering", "no"), ("X-Content-Type-Options", "nosniff"),
+                             ("Content-Disposition", f'attachment; filename="kerberos-{time.strftime("%Y-%m-%d")}.zip"')):
+                    self.send_header(k, v)
+                self.end_headers()
+                self.close_connection = True  # die Laenge steht erst am Ende fest
+                if self.command != "HEAD":
+                    write_backup(self.wfile)
         elif path == "/api/admin":
             self.json(200, MONITOR.details())
         elif path == "/api/live":
@@ -1389,6 +1458,26 @@ class Handler(BaseHTTPRequestHandler):
                 before = load()
                 change_list(form)
                 self.audit("list-change", **list_difference(before, load()))
+            elif self.path == "/api/lists/import":
+                before = load()
+                import_lists(form)
+                self.audit("list-change", **list_difference(before, load()))
+            elif self.path == "/api/system":
+                value = form.get("value")
+                if not system.check(value):
+                    raise UserError(tr("Anfrage ungültig"))
+                self.confirm_code(account, form.get("code"))
+                agent(wait=30, system=value)
+                self.try_audit("system-save", target=f"+{value['country']}, {value['keep']}")
+                return self.json(200, config_state())
+            elif self.path == "/api/sounds/restore":
+                files = form.get("files")
+                if not isinstance(files, dict) or not all(isinstance(files.get(codec_), str) for codec_ in ansagen.CODECS):
+                    raise UserError(tr("Das ist keine Sicherung von Kerberos."))
+                name = agent(wait=30, sound="restore", name=form.get("name"), label=str(form.get("label") or form.get("name")), text=str(form.get("text") or ""), user=account.name,
+                             files={codec_: files[codec_] for codec_ in ansagen.CODECS}, set=form["set"] if type(form.get("set")) is int else None)
+                self.try_audit("sound-restore", file=name)
+                return self.json(200, {"name": name})
             elif self.path == "/api/recordings/delete":
                 name = form.get("file")
                 if not any(r["file"] == name for r in recordings()):

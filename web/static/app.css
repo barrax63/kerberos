@@ -402,3 +402,4 @@ legend { padding: 0; margin-bottom: .3rem; font-size: .9rem; font-weight: 550; }
   @keyframes leave { to { opacity: 0; translate: -22px 0; } } @keyframes arrive { from { opacity: 0; translate: 22px 0; } }
   @keyframes leave-back { to { opacity: 0; translate: 22px 0; } } @keyframes arrive-back { from { opacity: 0; translate: -22px 0; } }
 }
+.filters > .dim { align-self: center; margin: 0; font-size: .85rem; }

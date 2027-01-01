@@ -14,7 +14,7 @@ import sprache
 HERE = os.path.dirname(os.path.abspath(__file__))
 PYTHON = [name for name in sorted(os.listdir(HERE)) if name.endswith(".py") and not name.startswith("test_")]
 # Texte, die erst zur Laufzeit nachgeschlagen werden
-LOOKED_UP = {*anlage.ROUTES.values(), *anlage.ORDERS.values(), *benutzer.ROLES.values(), *server.CONFIG_ANSWERS.values(), "Grundeinrichtung", "Musik", "Spots", "Ansagen"}
+LOOKED_UP = {*anlage.ROUTES.values(), *anlage.ORDERS.values(), *benutzer.ROLES.values(), *server.CONFIG_ANSWERS.values(), *(named["name"] for named in (*anlage.DEFAULT["phones"], *anlage.DEFAULT["flows"])), "Grundeinrichtung", "Musik", "Spots", "Ansagen"}
 SAME = {"Whitelist", "Blacklist", "Spots"}  # heissen auf Englisch genauso
 
 

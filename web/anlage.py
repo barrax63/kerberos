@@ -21,10 +21,11 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
+import system
 from sprache import tr
 
 
-FOLDER = os.environ.get("KERBEROS_DIR", "/etc/asterisk/kerberos")
+FOLDER = system.FOLDER
 SOUNDS = os.environ.get("SOUNDS_DIR", "/var/lib/asterisk/sounds/de")
 # Eingebunden von extensions.conf, musiconhold.conf und pjsip.conf
 DIALPLAN, MUSIC, SIP = "ablaeufe.conf", "musik.conf", "anschluesse.conf"
@@ -746,8 +747,9 @@ def render_dialplan(config, version):
     """Je Liste ein Kontext, der den Ablauf auswaehlt, je Ablauf und Menue ein weiterer."""
     phones = {p["id"]: p["number"] for p in config["phones"]}
     flows = {f["id"]: f for f in config["flows"]}
+    country = system.settings()["country"]
     lists = {entry["id"]: (f"L{n}", class_name(entry), mix_count(entry)) for n, entry in enumerate(config["lists"], 1)}
-    out = [WARNING, "\n[globals](+)\n", f"KERBEROS_VERSION={version}\n", *render_lists(config)]
+    out = [WARNING, "\n[globals](+)\n", f"KERBEROS_VERSION={version}\n", f"LAND={country}\nVORWAHL={system.COUNTRIES[country]}\n", *render_lists(config)]
     if config["lines"]:
         first = main_line(config)
         # Kontoname fuer die Anzeige am Telefon; auf ihn meldet sich der erste Anschluss auch an
@@ -1141,6 +1143,16 @@ def store(new):
     write(path("aktiv.json"), dump(new))
     for number in numbers()[KEEP:]:
         os.unlink(path("versionen", f"{number}.json"))
+
+
+def translate_default():
+    """Auf einer neuen Anlage: Telefon und Ablaeufe in der Sprache dessen, der sie einrichtet. Die Namen stehen nicht im Waehlplan."""
+    current = active()
+    if current and current["config"] == DEFAULT:
+        config = json.loads(json.dumps(DEFAULT))
+        for named in (*config["phones"], *config["flows"]):
+            named["name"] = tr(named["name"])
+        store({**current, "config": config})
 
 
 def start():

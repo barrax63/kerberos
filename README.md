@@ -57,7 +57,7 @@ Reference for the configuration files and the security design: [config/README.md
 - FRITZ!Box with a phone number for Asterisk. **Asterisk answers every call to this number**, so do not use one that other phones should ring for directly
 - Authenticator app for the second factor
 
-Made for lines in Germany: numbers without a country code count as German (+49). On a new installation the first house phone and two call flows have German names, which you can change in the web UI.
+Made for the FRITZ!Box in Germany, but the country can be changed under *Setup → Country and deletion period*. It is guessed from the time zone and says what numbers without a country code mean.
 
 ### 2. FRITZ!Box
 
@@ -233,6 +233,8 @@ Return to the current version with `git checkout main`.
 
 ## Backup and restore
 
+*Setup → Backup* downloads setup, call lists and announcements as one file, *Import* reads it again, also on another installation. Announcements and numbers are added to the existing ones, the setup becomes the draft. Passwords, recordings, users and the mailbox are not in it. For these, back up the volumes as follows.
+
 Back up `.env` and four volumes. `data` holds the announcements recorded in Kerberos. The backup contains passwords, phone numbers and voices, so keep it in a safe place. The certificate for the home network is not part of it, a new host creates its own.
 
 ```bash
@@ -256,7 +258,7 @@ done
 docker compose up -d
 ```
 
-The lists alone can be downloaded in Kerberos under *Call lists → Backup*. Put them back with:
+The lists alone can also be downloaded in Kerberos under *Call lists → Backup*. Put them back with:
 
 ```bash
 docker compose cp listen.conf asterisk:/etc/asterisk/listen.conf
@@ -279,6 +281,10 @@ In Kerberos, under *Call lists* or directly from the call log. Changes apply fro
 | Viewer | calls only |
 
 Inviting somebody again resets password and second factor. Role changes and removal end all sessions of that user at once.
+
+### How long calls and recordings are kept
+
+Calls, recordings and voicemail messages are deleted after 90 days. *Setup → Country and deletion period* changes this, from 7 days to never. Kerberos looks once an hour, for the first time one hour after the start, and notes in the security log how many were deleted.
 
 ### E-mail on new voicemail
 
@@ -344,7 +350,7 @@ Kerberos checks the flow while you edit it, for example that callers are told be
 2. Choose the flow under [Who gets what](#who-gets-what-and-when).
 3. *Publish* shows the differences and asks for a fresh TOTP code. The change applies from the next call on. This is not possible while a call is running.
 
-If Asterisk does not accept the new version, the previous one stays active. The last 50 versions are kept and can be brought back as a draft. *Backup* and *Import* save and load the whole configuration as a file. The file contains no passwords and no recordings, on another host they have to be added again.
+If Asterisk does not accept the new version, the previous one stays active. The last 50 versions are kept and can be brought back as a draft. *Backup* and *Import* save and load everything as a file, see [Backup and restore](#backup-and-restore).
 
 The internal phones are listed under *House phones*. The FRITZ!Box shows their numbers under **Telephony → Telephony Devices**. Numbers that would dial out are refused.
 
@@ -418,7 +424,7 @@ Then remove the firewall rules, the IP telephone on the FRITZ!Box and the tunnel
 
 ## Legal note
 
-Recording a call without telling the caller can be a criminal offence, in Germany under § 201 StGB. Kerberos therefore insists on an announcement before every recording, but it cannot check what you say in it. People who pick up the internal phone have to know about a recording as well. Calls, phone numbers and recordings are kept until you delete them.
+Recording a call without telling the caller can be a criminal offence, in Germany under § 201 StGB. Kerberos therefore insists on an announcement before every recording, but it cannot check what you say in it. People who pick up the internal phone have to know about a recording as well. Calls, phone numbers and recordings are deleted after 90 days, unless you choose another period.
 
 ## License
 

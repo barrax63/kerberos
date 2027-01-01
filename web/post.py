@@ -19,6 +19,7 @@ from email.utils import formatdate, make_msgid
 import anlage
 import lists
 import sprache
+import system
 from sprache import tr
 
 SETTINGS, SECRET, STATE = "post.json", "post-zugang.json", "post-stand.json"
@@ -190,7 +191,7 @@ def describe(name, info, value):
     if not row and time.time() - info.st_mtime < 120:
         return None
     known = next((entries[number] for entries in lists.load().values() if number in entries), "") if number else ""
-    shown = ("0" + number[3:] if number.startswith("+49") else number) or tr("unterdrückter Nummer")
+    shown = system.national(number) or tr("unterdrückter Nummer")
     who = f"{known} ({shown})" if known else shown
     lines = [tr("Neue Nachricht von {0}", who), "", time.strftime(tr("Aufgenommen am %d.%m.%Y um %H:%M Uhr"), time.localtime(start)), tr("Länge: {0} Minuten", f"{seconds // 60}:{seconds % 60:02d}")]
     config = anlage.active()

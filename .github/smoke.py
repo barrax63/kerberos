@@ -102,4 +102,6 @@ check("draft", status == 200 and not json.loads(text)["problems"], text)
 stamp = json.loads(text)["draft"]["stamp"]
 status, text = ask("/api/config/publish", data={"stamp": stamp, "code": code(secret)})
 check("published and loaded by Asterisk", status == 200 and json.loads(text)["active"]["version"] == 2, text)
+status, text = ask("/api/backup")
+check("backup", status == 200 and text.startswith("PK") and f"ansagen/{notice}.g722" in text, text[:200])
 print("all fine")

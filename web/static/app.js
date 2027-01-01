@@ -38,7 +38,7 @@
   const NEEDS = { "/live/": "calls", "/calls/": "calls", "/recordings/": "recordings", "/setup/": "config", "/sounds/": "config", "/admin/": "admin" };
   const ALL_RIGHTS = ["calls", "lists", "recordings", "delete", "admin", "config", "publish", "users"];
 
-  let fresh = new Set(), state = null, seen = "", update = () => {}, follow = () => {}, leave = () => {}, firstLoad = null, query = "", filter = "", line = "", shown = 50;
+  let fresh = new Set(), state = null, seen = "", update = () => {}, follow = () => {}, leave = () => {}, firstLoad = null, tag = "", query = "", filter = "", line = "", shown = 50;
 
   // ---- Hilfen: Texte landen immer als Text im Dokument, nie als HTML ----
   function h(tag, props = {}, ...children) {
@@ -68,7 +68,7 @@
     return d.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
   }
   // +49171... wird als 0171... angezeigt, so wie man die Nummer kennt
-  const pretty = (n) => !n ? tr`Unterdrückte Nummer` : n.startsWith("+49") ? "0" + n.slice(3) : n;
+  const pretty = (n) => { const [code, trunk] = state?.country || ["49", "0"]; return !n ? tr`Unterdrückte Nummer` : n.startsWith(`+${code}`) ? trunk + n.slice(code.length + 1) : n; };
   function member(number) {
     if (!state) return null;
     for (const list of ["whitelist", "blacklist"]) {
@@ -110,7 +110,8 @@
     return data;
   }
   function accept(data) {
-    offline.hidden = true;
+    offline.hidden = true; tag = data.tag || ""; delete data.tag;
+    if (!data.calls) data = { ...state, status: data.status }; // sonst nichts Neues
     const now = JSON.stringify(data);
     if (now === seen) return;
     const before = state && new Set(state.calls.map((c) => c.id));
@@ -120,7 +121,7 @@
     seen = now; state = data; update();
   }
   async function refresh() {
-    try { accept(await request("/api/state")); } catch (err) { offline.textContent = tr`${err.message}. Die Anzeige ist möglicherweise veraltet.`; offline.hidden = false; }
+    try { accept(await request(state && tag ? `/api/state?have=${tag}` : "/api/state")); } catch (err) { offline.textContent = tr`${err.message}. Die Anzeige ist möglicherweise veraltet.`; offline.hidden = false; }
   }
   async function saveEntry(entry, message, undo) {
     accept(await request("/api/lists", { action: "save", ...entry }));
@@ -327,8 +328,10 @@
     "/recordings/"(root) {
       root.classList.add("fill");
       const list = h("section", { class: "panel", "data-scroll": "list", tabindex: 0, "aria-label": tr`Aufnahmen` });
-      root.append(head(tr`Aufnahmen`), h("div", { class: "filters" }, searchBox(tr`Name oder Nummer suchen`)), list);
+      const kept = h("p", { class: "dim" });
+      root.append(head(tr`Aufnahmen`), h("div", { class: "filters" }, searchBox(tr`Name oder Nummer suchen`), kept), list);
       return () => {
+        kept.textContent = state.keep ? tr`Nach ${state.keep} Tagen automatisch gelöscht` : "";
         const callOf = new Map(); for (const c of state.calls) { const r = recordingOf(c); if (r && !callOf.has(r)) callOf.set(r, c); }
         const found = state.recordings.filter((r) => matches(member(r.number)?.name, r.number, pretty(r.number), r.file));
         list.replaceChildren(...(found.length ? grouped(found.slice(0, shown), (r) => new Date(r.start * 1000), (r) => h("li", { class: `row-rec ${current?.file === r.file ? "current" : ""}` }, playButton(r), person(r.number, r.file.startsWith("-") ? "" : r.file, callOf.has(r) && callUrl(callOf.get(r))),
@@ -534,7 +537,7 @@
   }
 
   // ---- Verwaltung ----
-  const EVENTS = { login: tr`Angemeldet`, "login-password": tr`Passwort`, "login-totp": "TOTP-Code", "login-locked": tr`Anmeldung (gesperrt)`, logout: tr`Abgemeldet`, "logout-all": tr`Überall abgemeldet`, "list-change": tr`Liste geändert`, "lists-export": tr`Listen heruntergeladen`, "recording-open": tr`Aufnahme geöffnet`, "recording-delete": tr`Aufnahme gelöscht`, "live-listen": tr`Mitgehört`, "config-draft": tr`Entwurf gespeichert`, "config-discard": tr`Entwurf verworfen`, "config-publish": tr`Einrichtung veröffentlicht`, "config-export": tr`Einrichtung heruntergeladen`, code: "TOTP-Code", "sound-add": tr`Ansage hinzugefügt`, "sound-edit": tr`Ansage umbenannt`, "sound-delete": tr`Ansage gelöscht`, "mail-save": tr`E-Mail eingestellt`, "mail-test": tr`Testnachricht verschickt`, "user-first": tr`Kerberos eingerichtet`, "user-invite": tr`Benutzer eingeladen`, "user-join": tr`Einladung angenommen`, "user-role": tr`Rolle geändert`, "user-remove": tr`Benutzer entfernt` };
+  const EVENTS = { login: tr`Angemeldet`, "login-password": tr`Passwort`, "login-totp": "TOTP-Code", "login-locked": tr`Anmeldung (gesperrt)`, logout: tr`Abgemeldet`, "logout-all": tr`Überall abgemeldet`, "list-change": tr`Liste geändert`, "lists-export": tr`Listen heruntergeladen`, "recording-open": tr`Aufnahme geöffnet`, "recording-delete": tr`Aufnahme gelöscht`, "live-listen": tr`Mitgehört`, "config-draft": tr`Entwurf gespeichert`, "config-discard": tr`Entwurf verworfen`, "config-publish": tr`Einrichtung veröffentlicht`, "config-export": tr`Einrichtung heruntergeladen`, code: "TOTP-Code", "sound-add": tr`Ansage hinzugefügt`, "sound-edit": tr`Ansage umbenannt`, "sound-delete": tr`Ansage gelöscht`, "system-save": tr`Land oder Löschfrist geändert`, cleanup: tr`Automatisch gelöscht`, "backup-export": tr`Sicherung heruntergeladen`, "sound-restore": tr`Ansage aus Sicherung`, "mail-save": tr`E-Mail eingestellt`, "mail-test": tr`Testnachricht verschickt`, "user-first": tr`Kerberos eingerichtet`, "user-invite": tr`Benutzer eingeladen`, "user-join": tr`Einladung angenommen`, "user-role": tr`Rolle geändert`, "user-remove": tr`Benutzer entfernt` };
   const STATES = { ok: tr`Verbunden`, unregistered: tr`Nicht angemeldet`, unreachable: tr`Fritzbox antwortet nicht`, stopped: tr`Asterisk antwortet nicht` };
   const span = (sec) => sec < 60 ? `${sec} s` : sec < 3600 ? `${Math.floor(sec / 60)} min` : sec < 86400 ? `${Math.floor(sec / 3600)} h ${Math.floor(sec % 3600 / 60)} min` : `${Math.floor(sec / 86400)} d ${Math.floor(sec % 86400 / 3600)} h`;
   PAGES["/live/"] = livePage;
@@ -590,7 +593,7 @@
           h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Aktive Kanäle`)), d.channels.length ? table([tr`Dauer`, "Codec", tr`Empfangen`, tr`Verloren`, tr`Gesendet`, tr`Verloren`, "Jitter"], d.channels.map((c) => [c.up, c.codec.toUpperCase(), c.received, c.lost, c.sent, c.lostOut, `${c.jitter.toLocaleString(LOCALE)} ms`])) : empty(tr`Gerade wird nicht telefoniert.`)),
           h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Zustandswechsel`)), table([tr`Zeit`, tr`Zustand`], d.changes.map((c) => { const t = new Date(c.time * 1000); return [`${day(t)}, ${t.toLocaleTimeString(LOCALE)}`, h("span", {}, lamp(c.state === "ok"), " ", STATES[c.state])]; }), tr`Zustandswechsel`))),
           h("section", { class: "panel flow-panel" }, h("header", {}, h("h2", {}, tr`Sicherheitsprotokoll`), h("button", { type: "button", class: "btn", onclick: () => dialog(tr`Überall abmelden?`, h("p", {}, tr`Alle Geräte müssen sich danach neu anmelden, auch dieses.`), async () => { await request("/api/logout-all", {}); location.assign("/login"); }, { label: tr`Überall abmelden`, danger: true }) }, icon("logout"), tr`Überall abmelden`)),
-            d.security.audit.length ? table([tr`Zeit`, tr`Ereignis`, tr`Adresse`, tr`Einzelheiten`], d.security.audit.map((l) => { const t = new Date(l.time); return [`${day(t)}, ${t.toLocaleTimeString(LOCALE)}`, h("span", {}, lamp(l.success), " ", `${EVENTS[l.event] || l.event}${l.success ? "" : tr` abgelehnt`}`), l.client, h("span", { class: "what" }, [l.user && tr`Benutzer: ${l.user}`, l.target && tr`Betrifft: ${l.target}`, l.version && `Version ${l.version}`, l.file, l.call, l.removed && tr`Entfernt: ${l.removed}`, l.added && tr`Eingetragen: ${l.added}`].filter(Boolean).join(" · "))]; }), tr`Sicherheitsprotokoll`) : empty(tr`Noch keine Einträge.`))),
+            d.security.audit.length ? table([tr`Zeit`, tr`Ereignis`, tr`Adresse`, tr`Einzelheiten`], d.security.audit.map((l) => { const t = new Date(l.time); return [`${day(t)}, ${t.toLocaleTimeString(LOCALE)}`, h("span", {}, lamp(l.success), " ", `${EVENTS[l.event] || l.event}${l.success ? "" : tr` abgelehnt`}`), l.client, h("span", { class: "what" }, [l.user && tr`Benutzer: ${l.user}`, l.target && tr`Betrifft: ${l.target}`, l.version && `Version ${l.version}`, l.event === "cleanup" ? tr`${l.file} Anrufe und Aufnahmen` : l.file, l.call, l.removed && tr`Entfernt: ${l.removed}`, l.added && tr`Eingetragen: ${l.added}`].filter(Boolean).join(" · "))]; }), tr`Sicherheitsprotokoll`) : empty(tr`Noch keine Einträge.`))),
           h("div", { class: "stack" }, h("section", { class: "panel" }, h("header", {}, h("h2", {}, "PJSIP")), facts([...d.lines.map((l) => [d.lines.length > 1 ? lineName(l.line) || tr`Anschluss ${l.line}` : tr`Anmeldung`, l.registered ? tr`Angemeldet${l.expires === null ? "" : tr`, erneuert in ${l.expires} s`}` : tr`Nicht angemeldet`]), [tr`Erreichbar`, d.reachable === null ? tr`Noch nicht gemessen` : d.reachable ? tr`Ja` : tr`Nein`], [tr`Fritzbox`, d.server], [tr`Benutzer`, d.user], ["Transport", d.transport], ["Codecs", d.codecs.map((c) => c.toUpperCase()).join(", ")]])),
             h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Asterisk")), facts([["Version", d.version], [tr`Läuft seit`, d.running ? span(d.uptime) : tr`Läuft nicht`]])),
             h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Sicherheit`)), facts([[tr`Angemeldete Geräte`, String(d.security.sessions)]])), people && peoplePanel())));
@@ -602,11 +605,26 @@
   // Der Ablauf, der gerade bearbeitet wird. Bleibt beim Wechsel auf andere Seiten erhalten.
   let editing = null;
   addEventListener("beforeunload", (e) => { if (editing && JSON.stringify(editing.flow) !== editing.before) e.preventDefault(); });
+  // ZIP ohne Kompression, wie Kerberos sie schreibt: {Name: Inhalt}
+  function unzip(buffer) {
+    const bytes = new Uint8Array(buffer), view = new DataView(buffer), out = {}, broken = () => { throw new Error(tr`Das ist keine Sicherung von Kerberos.`); };
+    let end = bytes.length - 22; while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
+    if (end < 0) broken();
+    try {
+      for (let n = view.getUint16(end + 10, true), at = view.getUint32(end + 16, true); n > 0; n--) {
+        if (view.getUint32(at, true) !== 0x02014b50 || view.getUint16(at + 10, true) !== 0) broken();
+        const size = view.getUint32(at + 20, true), name = view.getUint16(at + 28, true), head = view.getUint32(at + 42, true), from = head + 30 + view.getUint16(head + 26, true) + view.getUint16(head + 28, true);
+        out[new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + name))] = bytes.subarray(from, from + size);
+        at += 46 + name + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+      }
+    } catch { broken(); }
+    return out;
+  }
   PAGES["/setup/"] = (root) => {
-    const body = h("div", { class: "fit setup" }), file = h("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: () => { const f = file.files[0]; file.value = ""; if (f) importFile(f); } });
+    const body = h("div", { class: "fit setup" }), file = h("input", { type: "file", accept: ".json,.zip,application/json,application/zip", hidden: true, onchange: () => { const f = file.files[0]; file.value = ""; if (f) importFile(f); } });
     let data = null, gone = false; leave = () => { gone = true; };
     const create = h("button", { type: "button", class: "primary", disabled: true, onclick: () => newFlow() }, icon("plus"), tr`Neuer Ablauf`);
-    root.append(head(tr`Einrichtung`, h("a", { class: "btn", href: "/api/config/export", download: "" }, icon("download"), tr`Sicherung`),
+    root.append(head(tr`Einrichtung`, h("a", { class: "btn", href: "/api/backup", download: "", title: tr`Einrichtung, Anruflisten und Ansagen` }, icon("download"), tr`Sicherung`),
       h("button", { type: "button", class: "btn", onclick: () => file.click() }, icon("upload"), tr`Einlesen`), create, file), body);
     body.append(empty(tr`Einrichtung wird geladen …`));
     request("/api/config").then((d) => { if (!gone) { take(d); enter(); } }).catch((err) => { if (!gone) body.replaceChildren(empty(err.message)); });
@@ -616,10 +634,37 @@
 
     async function importFile(f) {
       try {
+        if (/\.zip$/i.test(f.name)) return importBackup(unzip(await f.arrayBuffer()));
         if (f.size > 200 * 1024) throw new Error(tr`Die Datei ist zu groß.`);
         let value; try { value = JSON.parse(await f.text()); } catch { throw new Error(tr`Das ist keine Sicherung von Kerberos.`); }
         replacing(() => saveDraft(value, tr`Eingelesen aus ${f.name}`.slice(0, 60)));
       } catch (err) { toast(err.message); }
+    }
+    // Sicherung: erst die Ansagen, eine nach der anderen, dann die Listen, zuletzt die Einrichtung als Entwurf
+    function importBackup(files) {
+      const read = (name) => JSON.parse(new TextDecoder().decode(files[name]));
+      let config, lists, sounds; try { config = read("kerberos.json"); lists = read("listen.json"); sounds = Object.entries(read("ansagen.json")); } catch { throw new Error(tr`Das ist keine Sicherung von Kerberos.`); }
+      sounds.sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true })); // Lieder Stueck fuer Stueck
+      const numbers = ["whitelist", "blacklist"].reduce((sum, list) => sum + Object.keys(lists[list] || {}).length, 0), progress = h("p", { class: "dim", role: "status" });
+      dialog(tr`Sicherung einlesen?`, [h("p", {}, tr`Darin sind ${sounds.length} Ansagen und Musikstücke, ${numbers} Nummern und die Einrichtung.`),
+        h("p", {}, tr`Ansagen und Nummern kommen zu den vorhandenen dazu. Die Einrichtung wird zum Entwurf${data.draft ? tr` und ersetzt den jetzigen` : ""}, aktiv wird sie erst mit Veröffentlichen.`),
+        h("p", { class: "dim" }, tr`Nicht enthalten sind Kennwörter, Aufnahmen, Benutzer und das Postfach.`), progress],
+      async () => {
+        const renamed = {}, songs = {}, base64 = (bytes) => { let text = ""; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(text); };
+        for (const [i, [name, about]] of sounds.entries()) {
+          progress.textContent = tr`Ansage ${i + 1} von ${sounds.length} …`;
+          const song = songOf(name), parts = Object.fromEntries(["g722", "alaw", "ulaw"].map((codec) => [codec, files[`ansagen/${name}.${codec}`]]));
+          if (!Object.values(parts).every(Boolean)) continue;
+          const answer = await request("/api/sounds/restore", { name, label: about.label, text: about.text, set: songs[song], files: Object.fromEntries(Object.entries(parts).map(([codec, bytes]) => [codec, base64(bytes)])) });
+          if (answer.name !== name) { renamed[name] = answer.name; if (song) songs[song] ??= Math.floor(Number(answer.name.split("-")[1]) / 100); }
+        }
+        progress.textContent = tr`Anruflisten und Einrichtung …`;
+        accept(await request("/api/lists/import", { whitelist: lists.whitelist, blacklist: lists.blacklist }));
+        // Gab es unter einem Namen hier schon etwas anderes, hat die Ansage einen neuen bekommen
+        const names = (value) => Array.isArray(value) ? value.map(names) : renamed[value] || value;
+        const follow = (value) => Array.isArray(value) ? value.map(follow) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, k === "sounds" || k === "sound" || (k === "items" && Array.isArray(v)) ? names(v) : follow(v)])) : value;
+        await saveDraft(follow(config), tr`Aus einer Sicherung`);
+      }, { label: tr`Einlesen` });
     }
     // Ein vorhandener Entwurf geht nie ohne Nachfrage verloren
     const replacing = (action) => data.draft ? dialog(tr`Entwurf ersetzen?`, h("p", {}, tr`Es gibt schon einen Entwurf. Seine Änderungen gehen dabei verloren.`), action, { label: tr`Ersetzen`, danger: true }) : action().catch((err) => toast(err.message));
@@ -633,13 +678,14 @@
         (form) => saveDraft({ ...now(), fritzbox: form.get("address").trim() }, noteOr(tr`Adresse der Fritzbox geändert`)), { label: tr`Als Entwurf speichern` });
     }
     function lineDialog(line) {
+      const stored = line && data.passwords.includes(line.password); // fehlt nach dem Einlesen auf einer anderen Anlage
       const config = now(), id = line?.id || [1, 2, 3, 4, 5].find((n) => !config.lines.some((l) => l.id === n));
       dialog(line ? tr`Anschluss bearbeiten` : tr`Anschluss hinzufügen`, [
         h("p", { class: "dim" }, tr`Jede Rufnummer braucht in der Fritzbox ein eigenes IP-Telefon, das nur auf diese Nummer reagiert.`),
         !config.fritzbox && field(tr`IP-Adresse der Fritzbox`, { name: "address", required: true, maxlength: 15, placeholder: "192.168.178.1" }),
         field("Name", { name: "name", maxlength: 60, placeholder: tr`Zum Beispiel die Rufnummer`, value: line?.name }, tr`Steht im Anrufverlauf.`),
         field(tr`Benutzername des IP-Telefons`, { name: "user", required: true, minlength: 2, maxlength: 32, autocapitalize: "none", spellcheck: "false", value: line?.user }),
-        field(tr`Kennwort des IP-Telefons`, { name: "password", type: "password", required: !line?.password, maxlength: 128, autocomplete: "new-password", placeholder: line?.password ? tr`Leer lassen, um es zu behalten` : undefined }, tr`Lässt sich später nur ersetzen, nicht mehr anzeigen.`),
+        field(tr`Kennwort des IP-Telefons`, { name: "password", type: "password", required: !stored, maxlength: 128, autocomplete: "new-password", placeholder: stored ? tr`Leer lassen, um es zu behalten` : undefined }, tr`Lässt sich später nur ersetzen, nicht mehr anzeigen.`),
       ], (form) => {
         const entry = { id, name: form.get("name").trim().replace(/\s+/g, " "), user: form.get("user").trim(), password: line?.password || "" }, password = form.get("password");
         config.lines = [...config.lines.filter((l) => l.id !== id), entry].sort((a, b) => a.id - b.id);
@@ -934,6 +980,20 @@
         h("p", {}, m.on ? tr`Geht an ${m.to.join(", ")}${m.attach ? tr`, mit Tondatei` : ""}.` : tr`Ausgeschaltet.`),
         last && h("p", { class: last.ok ? "dim" : "error" }, last.ok ? tr`Zuletzt verschickt: ${when(last.time * 1000)}` : `${when(last.time * 1000)}: ${last.error}`), m.host ? test : null));
     }
+    // ---- Land und Aufbewahrung: gelten sofort, ohne Entwurf ----
+    const REGIONS = { 49: "DE", 43: "AT", 41: "CH", 423: "LI", 352: "LU", 32: "BE", 31: "NL", 33: "FR", 39: "IT", 34: "ES", 351: "PT", 44: "GB", 353: "IE", 45: "DK", 46: "SE", 47: "NO", 358: "FI", 48: "PL", 420: "CZ", 421: "SK", 36: "HU", 385: "HR", 386: "SI" };
+    const regions = new Intl.DisplayNames(LOCALE, { type: "region" }), countryName = (code) => `${regions.of(REGIONS[code])} (+${code})`;
+    const keepName = (days) => days ? tr`Nach ${days} Tagen` : tr`Nie`;
+    function systemDialog() {
+      const { keep, country, keeps, countries } = data.system;
+      dialog(tr`Land und Löschfrist`, [
+        h("label", {}, tr`Anrufe und Aufnahmen löschen`, h("select", { name: "keep" }, keeps.map((v) => h("option", { value: v, selected: v === keep }, keepName(v)))), h("small", { class: "dim" }, tr`Was älter ist, verschwindet innerhalb einer Stunde endgültig, auch Nachrichten auf der Voicemail.`)),
+        h("label", {}, tr`Land`, h("select", { name: "country" }, countries.map((v) => [v, countryName(v)]).sort((a, b) => a[1].localeCompare(b[1], LOCALE)).map(([v, text]) => h("option", { value: v, selected: v === country }, text))), h("small", { class: "dim" }, tr`Für Nummern ohne Landesvorwahl.`)),
+        h("label", {}, "TOTP-Code", h("input", { name: "code", class: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9 ]{6,7}", maxlength: 7, required: true }))],
+      async (form) => { take(await request("/api/system", { code: form.get("code"), value: { keep: Number(form.get("keep")), country: form.get("country") } })); toast(tr`Gespeichert`); refresh(); });
+    }
+    const systemPanel = () => h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Land und Löschfrist`), h("span", { "data-right": "publish" }, iconButton("edit", tr`Land und Löschfrist ändern`, systemDialog))), h("ul", { class: "rows items" },
+      item(tr`Anrufe und Aufnahmen löschen`, keepName(data.system.keep)), item(tr`Land`, countryName(data.system.country))));
     function phonesPanel() {
       const config = now();
       return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Haustelefone`), iconButton("plus", tr`Haustelefon hinzufügen`, () => phoneDialog())), h("ul", { class: "rows items" },
@@ -970,7 +1030,7 @@
           h("button", { type: "button", class: "primary", "data-right": "publish", disabled: problems.length > 0, onclick: publishDialog }, tr`Veröffentlichen`))),
       h("div", { class: "area", "data-scroll": "changes", tabindex: 0, role: "region", "aria-label": tr`Änderungen` }, problems.length ? h("ul", { class: "problems" }, problems.map((x) => h("li", {}, x))) : null, difference(active.about, draft.about))) : "",
       h("div", { class: "detail" }, h("div", { class: "stack", "data-scroll": "flows", tabindex: 0, role: "region", "aria-label": tr`Regeln und Abläufe` }, rulesPanel(), flows.map((b) => block(b, iconButton("edit", tr`Ablauf bearbeiten`, () => openFlow(b.flow)), iconButton("copy", tr`Ablauf kopieren`, () => copyFlow(b.flow)), iconButton("trash", tr`Ablauf löschen`, () => dropFlow(b.flow), "delete")))),
-        h("div", { class: "stack", "data-scroll": "general", tabindex: 0, role: "region", "aria-label": tr`Allgemeines und Versionen` }, general.map((b) => b.key === "times" ? timesPanel(b.lines) : b.key === "lines" ? linesPanel() : b.key === "phones" ? phonesPanel() : b.key === "lists" ? listsPanel() : block(b)), mailPanel(),
+        h("div", { class: "stack", "data-scroll": "general", tabindex: 0, role: "region", "aria-label": tr`Allgemeines und Versionen` }, general.map((b) => b.key === "times" ? timesPanel(b.lines) : b.key === "lines" ? linesPanel() : b.key === "phones" ? phonesPanel() : b.key === "lists" ? listsPanel() : block(b)), mailPanel(), systemPanel(),
           h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Versionen`)), h("ul", { class: "rows versions" }, versions.map((v) => h("li", {}, h("div", { class: "who" }, h("strong", {}, `Version ${v.version}`, v.version === active.version ? h("span", { class: "badge whitelist" }, tr`Aktiv`) : null), h("span", {}, when(v.time), v.user && ` · ${v.user}`), v.note && h("span", { class: "note" }, v.note)),
             v.version === active.version ? null : iconButton("undo", tr`Version ${v.version} als Entwurf zurückholen`, () => replacing(() => send("restore", { version: v.version }, tr`Version ${v.version} ist jetzt der Entwurf`))))))))));
     }
