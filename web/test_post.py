@@ -51,6 +51,16 @@ class Mail(unittest.TestCase):
         for start in (1000, 2000):
             self.assertEqual(post.call_of("+49441123", start + 10)[0], str(start))
 
+    def test_month_counts_more_than_the_list_shows(self):
+        now = int(time.time())
+        with open(post.CALLS, "w") as f:
+            f.writelines(f"{now - n * 60},blacklist,+49441123,30,,,17.{n},(g722),,,1,hotline,\n" for n in reversed(range(900)))
+            f.write(f"{now - 40 * 86400},blacklist,+49441123,30,,,16.1,(g722),,,1,hotline,\n")
+        with mock.patch.object(server, "CALLS", post.CALLS):
+            self.assertEqual(len(server.calls()), server.MAX_ROWS)
+            self.assertEqual(server.month(1, 1), [{"path": "blacklist", "flow": "hotline", "count": 900}])
+        server.month.cache_clear()
+
     def start(self, **more):
         post.save({**GOOD, **more}, "geheim")
         post.remember(until=[time.time() - 600, ""])

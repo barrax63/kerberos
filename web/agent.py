@@ -192,8 +192,9 @@ def loaded(text, version):
         if f"Gosub({routine}," in text and app not in run(f"core show application {app}"):
             print(f"web-agent: {app} fehlt in Asterisk, der Ablauf ginge nicht. Ist das Image neu gebaut?", file=sys.stderr, flush=True)
             return False
+    shown = run("dialplan show")
     return (re.search(rf"(?m)^\s*KERBEROS_VERSION={version}\s*$", run("dialplan show globals")) is not None
-            and all(f"[ Context '{name}' " in run(f"dialplan show {name}") for name in contexts))
+            and all(f"[ Context '{name}' " in shown for name in contexts))
 
 
 def registered():

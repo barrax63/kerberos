@@ -53,6 +53,10 @@ services:
     user: "0:0"
     # Host network: SIP and 10000 RTP ports, and the FritzBox must see the host IP.
     network_mode: host
+    # Asterisk looks this name up with every call, only to find out which of its own addresses leads
+    # to the internet. Known in advance, it needs no DNS and works without internet.
+    extra_hosts:
+      - "A.ROOT-SERVERS.NET:198.41.0.4"
     restart: unless-stopped
     # Give Asterisk time to hang up active calls / flush recordings on SIGTERM
     # before Docker escalates to SIGKILL (default grace period is only 10s).

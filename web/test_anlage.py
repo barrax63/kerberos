@@ -310,6 +310,17 @@ class Render(unittest.TestCase):
                 self.assertEqual(anlage.ring_time(titles, seconds), end)
             self.assertEqual(anlage.ring_time(["hold-1001", "fehlt"], 31), 31)
 
+    def test_limit_pauses_while_ringing_and_on_voicemail(self):
+        config = copy.deepcopy(FULL)
+        config["flows"][0].update(limit=60, end=[], steps=[{"type": "say", "sounds": ["record-warning"]}, {"type": "ring", "phones": ["haustelefon"], "seconds": 20, "list": "", "busy": []},
+                                                          {"type": "say", "sounds": ["record-warning"]}, {"type": "voicemail", "seconds": 120}])
+        text = anlage.render_dialplan(config, 1).split(f"[ablauf-{config['flows'][0]['id']}]")[1].split("\n[")[0]
+        for app in ("Dial(", "Gosub(nachricht"):
+            before, after = text.split(app)
+            self.assertGreater(before.rindex("Set(TIMEOUT(absolute)=0)"), before.rfind("${FRIST}-"))
+            self.assertIn("${FRIST}-${EPOCH}", after)
+        self.assertIn('"${DIALSTATUS}"="NOANSWER"', text)  # auch mit Freizeichen bis zum Ende der Wartezeit
+
     def test_old_mixes_stay_for_old_calls(self):
         old = {"warte-0123abcd-1": ["hold-7", "spot-alt"], "warte-0123abcd-2": ["boese\n"]}
         text = anlage.render_music(FULL, old)
@@ -325,7 +336,7 @@ class Render(unittest.TestCase):
         ring["phones"], ring["busy"] = ["haustelefon", "kueche"], [{"type": "say", "sounds": ["busy"]}]
         self.assertEqual(anlage.problems(config), [])
         text = anlage.render_dialplan(config, 1)
-        self.assertIn("Dial(PJSIP/**610@fritzbox_endpoint&PJSIP/**611@fritzbox_endpoint,60,", text)
+        self.assertIn("Dial(PJSIP/**610@fritzbox_endpoint&PJSIP/**611@fritzbox_endpoint,$[${ENDE}-", text)
         self.assertIn('="BUSY"]?zweig-direkt-', text)
         self.assertIn("\n[zweig-direkt-", text)
         ring["phones"] = []

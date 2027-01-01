@@ -70,7 +70,9 @@ def remember(name, label, text, **more):
 
 def piece_name(prefix, song):
     """Naechstes Stueck eines Lieds, ohne Angabe das erste eines neuen."""
-    used = {int(m[1]) for m in (re.fullmatch(rf"{prefix}-(\d+)", n) for n in {*anlage.available(), *meta()}) if m}
+    # Auch Nummern aus alten Versionen sind vergeben, dort soll nie ein anderes Lied erklingen
+    old = {s for e in anlage.versions() for s in anlage.sounds_of(e["config"])} if song is None else set()
+    used = {int(m[1]) for m in (re.fullmatch(rf"{prefix}-(\d+)", n) for n in {*anlage.available(), *meta(), *old}) if m}
     if song is None:
         song = max([9, *(n // 100 for n in used)]) + 1
         return f"{prefix}-{song * 100 + 1}"

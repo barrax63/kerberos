@@ -7,6 +7,7 @@ Nur Python-Standardbibliothek. Laeuft als eigener Benutzer ohne Rechte an
 Asterisk, siehe agent.py. Ohne Verwalter beginnt die Ersteinrichtung, siehe Setup.
 """
 import base64
+import collections
 import csv
 import functools
 import hashlib
@@ -164,12 +165,12 @@ def quality(raw):
             "jitter": round(jitter * 1000, 1), "rtt": round(rtt * 1000, 1) or None}
 
 
-def calls():
+def calls(rows=MAX_ROWS, size=256 * 1024):
     """Neueste zuerst, aus dem Protokoll des Dialplans."""
     try:
         with open(CALLS, "rb") as f:
             f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - 256 * 1024))
+            f.seek(max(0, f.tell() - size))
             lines = f.read().decode("utf-8", "replace").splitlines()
     except FileNotFoundError:
         return []
@@ -187,10 +188,18 @@ def calls():
                     "flow": part[11] if len(part) > 11 else "",
                     # None: von frueher, da stand es noch nicht im Protokoll
                     "voicemail": part[12] == "1" if len(part) > 12 else None})
-        if len(out) == MAX_ROWS:
+        if len(out) == rows:
             break
     # Geschrieben wird beim Auflegen, sortiert nach Beginn
     return sorted(out, key=lambda c: c["start"], reverse=True)
+
+
+@functools.lru_cache(maxsize=1)
+def month(_changed, _hour):
+    """Anrufe der letzten 30 Tage je Liste und Ablauf, auch ueber die angezeigten hinaus."""
+    since = time.time() - 30 * 86400
+    counted = collections.Counter((c["path"], c["flow"]) for c in calls(None, 8 * 1024 * 1024) if c["start"] >= since)
+    return [{"path": path, "flow": flow, "count": count} for (path, flow), count in counted.items()]
 
 
 def recordings():
@@ -324,7 +333,7 @@ def sound_list():
         kind, number = ansagen.kind(name), name.rpartition("-")[2]
         label, text = known.get(name) or [tr("Ohne Namen") + f", Teil {number}" if kind == "musik" else name, ""]
         used = list(dict.fromkeys(uses.get(name, [])))
-        used = [u for u in used if u.removesuffix(" (Entwurf)") == u or u.removesuffix(" (Entwurf)") not in used]
+        used = [u for u in used if u.removesuffix(tr(" (Entwurf)")) == u or u.removesuffix(tr(" (Entwurf)")) not in used]
         out.append({"name": name, "label": label, "text": text, "kind": kind, "notice": bool(anlage.NOTICES.fullmatch(name)),
                     "seconds": round(os.path.getsize(ansagen.target(name, "alaw")) / 8000, 1), "used": used,
                     "time": meta.get(name, {}).get("time", ""), "user": meta.get(name, {}).get("user", "")})
@@ -337,7 +346,7 @@ def change_sound(action, form, account):
     if action != "delete" and not label:
         raise UserError(tr("Bitte einen Namen angeben."))
     if action == "add":
-        if form.get("kind") not in {**ansagen.PREFIX, **ansagen.MUSIC}:
+        if str(form.get("kind")) not in {**ansagen.PREFIX, **ansagen.MUSIC}:
             raise UserError(tr("Bitte eine Art wählen."))
         try:
             ansagen.samples(base64.b64decode(str(form.get("audio") or ""), validate=True))
@@ -433,25 +442,30 @@ def call_detail(call_id):
     known, heard, keys, rings, talks = texts(), [], [], [], []
     answered = record = by = None
 
-    def add(names, start, stop):
+    def add(names, start, stop, skip=0.0):
+        """skip: So viele Sekunden der Folge liefen schon."""
         for name in names:
             if start >= stop - 0.02:
                 return
             info = measured(sound, name, os.path.join(SOUNDS, name + ".alaw"))
             if not info:
                 continue
-            finish = min(start + info[0], stop)
+            if skip >= info[0]:
+                skip -= info[0]
+                continue
+            rest, first = info[0] - skip, int(skip / STEP)
+            finish = min(start + rest, stop)
             kind = "spot" if name.startswith("spot-") else "musik" if re.match(r"(hold|song)-|music", name) else "ansage"
             number = name.rpartition("-")[2]
             label, text = known.get(name) or [tr("Musik {0}", number) if kind == "musik" else name, ""]
             if part := re.fullmatch(r"(.+), Teil (\d+)", label):  # so sind Lieder immer gespeichert
                 label = tr("{0}, Teil {1}", *part.groups())
             heard.append({"start": round(start, 2), "end": round(finish, 2), "kind": kind, "file": name, "label": label,
-                          "text": text, "cut": finish < start + info[0] - 0.3 and not (live and finish >= end),
-                          "levels": info[1][:max(1, math.ceil((finish - start) / STEP))]})
-            start = finish
+                          "text": text, "cut": finish < start + rest - 0.3 and not (live and finish >= end),
+                          "levels": info[1][first:first + max(1, math.ceil((finish - start) / STEP))]})
+            start, skip = finish, 0.0
 
-    menu, noted_keys = False, any(row["data"] == "TASTE ?" for row in rows)
+    played, menu, noted_keys = {}, False, any(row["data"] == "TASTE ?" for row in rows)
     for index, row in enumerate(rows):
         mine, app = row["channel"] == own, row["app"].lower()
         if row["type"] == "ANSWER" and mine and answered is None:
@@ -490,9 +504,15 @@ def call_detail(call_id):
             rings.append([at(row), until])
             music = re.search(r"m\(([\w-]+)\)", row["data"])
             entries = playlist(music[1]) if music else []
+            # Klingelt es noch einmal, macht Asterisk in derselben Mischung weiter, wo es aufgehoert hat
+            whole = sum((measured(sound, n, os.path.join(SOUNDS, n + ".alaw")) or [0])[0] for n in entries)
+            skip = played.get(music[1], 0.0) % whole if whole else 0.0
+            if music:
+                played[music[1]] = played.get(music[1], 0.0) + until - at(row)
             while entries and until - at(row) > 0.05:
                 before = len(heard)
-                add(entries, at(row) if not heard or heard[-1]["end"] < at(row) else heard[-1]["end"], until)
+                add(entries, at(row) if not heard or heard[-1]["end"] < at(row) else heard[-1]["end"], until, skip)
+                skip = 0.0
                 if len(heard) == before or heard[-1]["end"] >= until - 0.05:
                     break
     if record:
@@ -696,6 +716,7 @@ def state(account):
         "me": {"name": account.name, "rights": sorted(may)},
         "lists": {k: [{"number": n, "name": v} for n, v in data[k].items()] for k in LISTS},
         "calls": calls() if "calls" in may else [],
+        "month": month(os.stat(CALLS).st_mtime_ns, time.time() // 3600) if "calls" in may and os.path.exists(CALLS) else [],
         "status": MONITOR.current(),
         "recordings": recordings()[:MAX_ROWS] if "recordings" in may else [],
         "ready": bool(current and current["config"]["lines"]),
@@ -1040,7 +1061,7 @@ def user_list():
 
 def change_user(action, form, account, confirm):
     """Liefert (Name, Einladung)."""
-    name, role = str(form.get("name") or "").strip(), form.get("role")
+    name, role = str(form.get("name") or "").strip(), str(form.get("role"))
     known = benutzer.load()
     if action != "remove" and role not in benutzer.ROLES:
         raise UserError(tr("Bitte eine Rolle wählen."))
@@ -1400,6 +1421,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.try_audit("mail-save")
                 return self.json(200, config_state())
             elif self.path == "/api/mail/test":
+                if not post.settings()["host"]:
+                    raise UserError(tr("Bitte zuerst das Postfach einrichten."))
                 error = agent(wait=60, mail="test")
                 self.try_audit("mail-test", not error)
                 if error:

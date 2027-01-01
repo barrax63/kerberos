@@ -60,8 +60,9 @@
   const badge = (list) => h("span", { class: `badge ${list}` }, NAMES[list]);
   const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
   const time = (d) => d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+  const daysAgo = (d) => Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
   function day(d) {
-    const diff = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
+    const diff = daysAgo(d);
     if (diff === 0) return tr`Heute`;
     if (diff === 1) return tr`Gestern`;
     return d.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
@@ -150,7 +151,10 @@
   function dialog(title, content, submit, { label = tr`Speichern`, danger = false } = {}) {
     const error = h("p", { class: "error", role: "alert", hidden: true });
     const go = h("button", { class: `primary ${danger ? "danger" : ""}` }, label);
-    const box = h("dialog", { "aria-labelledby": "dialog-title", onclose: () => box.remove(), onclick: (e) => { if (e.target === box) box.close(); } },
+    let beside = false;
+    const box = h("dialog", { "aria-labelledby": "dialog-title", onclose: () => box.remove(),
+      // Nur ein Klick, der daneben beginnt, schliesst: Wer im Feld Text markiert und daneben loslaesst, verloere sonst alles
+      onpointerdown: (e) => { beside = e.target === box; }, onclick: (e) => { if (beside && e.target === box) box.close(); } },
       h("form", { onsubmit: async (e) => {
         e.preventDefault(); go.disabled = true; error.hidden = true;
         try { await submit(new FormData(e.target)); box.close(); } catch (err) { error.textContent = err.message; error.hidden = false; go.disabled = false; }
@@ -180,7 +184,7 @@
   const toggle = iconButton("play", tr`Abspielen`, () => audio.paused ? audio.play().catch(playError) : audio.pause(), "play");
   const at = h("span", { class: "num" }, "0:00"), total = h("span", { class: "num" }, "0:00");
   const seek = h("input", { type: "range", min: 0, max: 1000, value: 0, "aria-label": "Position", oninput: () => { dragging = true; showTime(seek.value / 1000 * length()); }, onchange: () => { audio.currentTime = seek.value / 1000 * length(); dragging = false; } });
-  const speed = h("button", { type: "button", class: "btn speed num", "aria-label": tr`Geschwindigkeit`, title: tr`Geschwindigkeit`, onclick: () => { const steps = [1, 1.5, 2]; audio.defaultPlaybackRate = audio.playbackRate = steps[(steps.indexOf(audio.playbackRate) + 1) % 3]; speed.textContent = `${String(audio.playbackRate).replace(".", ",")}×`; } }, "1×");
+  const speed = h("button", { type: "button", class: "btn speed num", "aria-label": tr`Geschwindigkeit`, title: tr`Geschwindigkeit`, onclick: () => { const steps = [1, 1.5, 2]; audio.defaultPlaybackRate = audio.playbackRate = steps[(steps.indexOf(audio.playbackRate) + 1) % 3]; speed.textContent = `${audio.playbackRate.toLocaleString(LOCALE)}×`; } }, "1×");
   const jump = (s) => { audio.currentTime = Math.min(Math.max(audio.currentTime + s, 0), length()); };
   const save = h("a", { class: "icon-btn", title: tr`Herunterladen`, "aria-label": tr`Herunterladen` }, icon("download"));
   const player = h("section", { class: "player", "aria-label": tr`Wiedergabe`, hidden: true },
@@ -251,7 +255,7 @@
     const start = new Date(call.start * 1000), known = member(call.number), rec = recordingOf(call), [text, seconds] = outcome(call);
     const listButton = (list, name) => known?.list === list ? null : iconButton(name, tr`Auf die ${NAMES[list]} setzen`, () => putOn(call.number, list));
     return h("li", { class: `row-call ${fresh.has(call.id) ? "fresh" : ""}` },
-      h("div", { class: "when num dim" }, withDay ? `${day(start) === "Heute" || day(start) === "Gestern" ? day(start) : start.toLocaleDateString(LOCALE, { day: "2-digit", month: "2-digit" })}, ${time(start)}` : tr`${time(start)} Uhr`, lineName(call.line) ? h("small", { title: tr`Angerufene Nummer` }, tr`an ${lineName(call.line)}`) : null),
+      h("div", { class: "when num dim" }, withDay ? `${daysAgo(start) < 2 ? day(start) : start.toLocaleDateString(LOCALE, { day: "2-digit", month: "2-digit" })}, ${time(start)}` : tr`${time(start)} Uhr`, lineName(call.line) ? h("small", { title: tr`Angerufene Nummer` }, tr`an ${lineName(call.line)}`) : null),
       person(call.number, "", callUrl(call)),
       h("div", { class: "result" }, text, " ", h("span", { class: "dim num", title: call.result === "ANSWER" ? tr`Gesprächsdauer` : tr`Dauer des Anrufs` }, clock(seconds))),
       memberCell(call, known),
@@ -285,13 +289,13 @@
       root.append(head(tr`Übersicht`, addButton()), start, status, h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Letzte Anrufe`), h("a", { href: "/calls/" }, tr`Alle Anrufe`)), list));
       return () => {
         start.hidden = state.ready;
-        const s = state.status, today = new Date().setHours(0, 0, 0, 0) / 1000, month = Date.now() / 1000 - 30 * 86400;
-                const ok = s.running && s.registered;
+        const s = state.status, today = new Date().setHours(0, 0, 0, 0) / 1000;
+        const ok = s.running && s.registered;
         const todays = state.calls.filter((c) => c.start >= today);
         status.replaceChildren(
           h("div", {}, h("dl", {}, h("dt", {}, tr`Telefonanlage`), h("dd", { class: "line" }, h("span", { class: `lamp ${ok ? "on" : ""}` }), ok ? tr`Mit der Fritzbox verbunden` : s.running ? tr`Nicht bei der Fritzbox angemeldet` : tr`Asterisk antwortet nicht`))),
           cell(tr`Aktive Anrufe`, s.active ? h("a", { href: "/live/" }, s.active) : 0), cell(tr`Anrufe heute`, todays.length),
-          cell(tr`Hotline, 30 Tage`, state.calls.filter((c) => isHotline(c) && c.start >= month).length));
+          cell(tr`Hotline, 30 Tage`, state.month.filter(isHotline).reduce((sum, c) => sum + c.count, 0)));
         list.replaceChildren(state.calls.length ? h("ul", { class: "rows" }, state.calls.slice(0, 8).map((c) => callRow(c, true))) : empty(tr`Noch keine Anrufe aufgezeichnet. Der Verlauf beginnt mit dem nächsten Anruf.`));
       };
     },
@@ -325,11 +329,12 @@
       const list = h("section", { class: "panel", "data-scroll": "list", tabindex: 0, "aria-label": tr`Aufnahmen` });
       root.append(head(tr`Aufnahmen`), h("div", { class: "filters" }, searchBox(tr`Name oder Nummer suchen`)), list);
       return () => {
+        const callOf = new Map(); for (const c of state.calls) { const r = recordingOf(c); if (r && !callOf.has(r)) callOf.set(r, c); }
         const found = state.recordings.filter((r) => matches(member(r.number)?.name, r.number, pretty(r.number), r.file));
-        list.replaceChildren(...(found.length ? grouped(found.slice(0, shown), (r) => new Date(r.start * 1000), (r) => h("li", { class: `row-rec ${current?.file === r.file ? "current" : ""}` }, playButton(r), person(r.number, r.file.startsWith("-") ? "" : r.file, (() => { const c = state.calls.find((x) => recordingOf(x) === r); return c && callUrl(c); })()),
+        list.replaceChildren(...(found.length ? grouped(found.slice(0, shown), (r) => new Date(r.start * 1000), (r) => h("li", { class: `row-rec ${current?.file === r.file ? "current" : ""}` }, playButton(r), person(r.number, r.file.startsWith("-") ? "" : r.file, callOf.has(r) && callUrl(callOf.get(r))),
           h("div", { class: "when num dim" }, tr`${time(new Date(r.start * 1000))} Uhr`, r.voicemail && h("small", {}, "Voicemail")), h("div", { class: "len num dim" }, clock(r.seconds)),
           h("div", { class: "tools" }, h("a", { class: "icon-btn", href: fileUrl(r), download: saveName(r), title: tr`Herunterladen`, "aria-label": tr`Herunterladen` }, icon("download")), h("span", { "data-right": "delete" }, iconButton("trash", tr`Löschen`, () => removeRecording(r), "delete")))))
-          : [empty(state.recordings.length ? tr`Keine Aufnahme passt dazu.` : tr`Noch keine Aufnahmen. Aufgezeichnet werden nur die Hotline und die Voicemail.`)]), more(found.length) || "");
+          : [empty(state.recordings.length ? tr`Keine Aufnahme passt dazu.` : tr`Noch keine Aufnahmen. Aufgezeichnet wird nur, wo es ein Ablauf vorsieht, und auf der Voicemail.`)]), more(found.length) || "");
         playing();
       };
     },
@@ -656,7 +661,9 @@
     const drop = (key, item, note) => { const config = now();
       const by = { lines: "line", times: "time" }[key], users = by ? usedIn(config, (s) => s.type === "switch" && s.by === by && s.ways.some((w) => w.when === String(item.id))) : [];
       if (users.length) return toast(tr`Wird noch in einer Weiche benutzt: ${users.join(", ")}.`);
-       config[key] = config[key].filter((x) => x.id !== item.id);
+      const ringing = key === "phones" ? usedIn(config, (s) => s.type === "ring" && s.phones.includes(item.id)) : [];
+      if (ringing.length) return toast(tr`„${item.name}“ klingelt noch in: ${ringing.join(", ")}.`);
+      config[key] = config[key].filter((x) => x.id !== item.id);
       if (key === "lines") delete config.routes[item.id];
       if (key === "times") for (const rule of Object.values(config.routes)) for (const choice of Object.values(rule)) delete choice[item.id];
       saveDraft(config, noteOr(note)).catch((err) => toast(err.message)); };
@@ -988,7 +995,11 @@
     let data = new Float32Array(decoded.length);
     for (let c = 0; c < decoded.numberOfChannels; c++) decoded.getChannelData(c).forEach((v, i) => { data[i] += v / decoded.numberOfChannels; });
     if (music) {
-      data = data.slice(0, SONG_MAX * SOUND_RATE); if (data.length < 10 * SOUND_RATE) throw new Error(tr`Zu kurz, mindestens zehn Sekunden.`);
+      if (data.length > SONG_MAX * SOUND_RATE) { // leise ausblenden statt mitten im Takt abbrechen
+        data = data.slice(0, SONG_MAX * SOUND_RATE); const fade = 4 * SOUND_RATE;
+        for (let i = 1; i <= fade; i++) data[data.length - i] *= i / fade;
+      }
+      if (data.length < 10 * SOUND_RATE) throw new Error(tr`Zu kurz, mindestens zehn Sekunden.`);
       return loudness(data, 0.079); // -22 dB wie die mitgelieferte Musik
     }
     const size = SOUND_RATE / 50, levels = [];
@@ -1074,11 +1085,14 @@
         const values = Object.fromEntries(form);
         if (!values.kind.startsWith("musik")) take(await request("/api/sounds/add", { ...values, audio: toneFile(data) }));
         else {
-          const parts = cut(data); let set;
-          for (const [i, part] of parts.entries()) {
+          const parts = cut(data), made = []; let set;
+          try { for (const [i, part] of parts.entries()) {
             state.textContent = tr`Stück ${i + 1} von ${parts.length} wird gespeichert …`;
             const answer = await request("/api/sounds/add", { ...values, label: `${values.label.slice(0, 48)}, Teil ${i + 1}`, set, audio: toneFile(part) });
-            set ??= Math.floor(Number(answer.name.split("-")[1]) / 100); if (i === parts.length - 1) take(answer);
+            made.push(answer.name); set ??= Math.floor(Number(answer.name.split("-")[1]) / 100); if (i === parts.length - 1) take(answer);
+          } } catch (err) { // kein halbes Lied zuruecklassen
+            for (const name of made.reverse()) await request("/api/sounds/delete", { name }).then(take, () => {});
+            throw err;
           }
         }
         toast(tr`Gespeichert. Einsetzen kannst du sie unter Einrichtung.`);
