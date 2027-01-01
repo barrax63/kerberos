@@ -4,6 +4,7 @@ import atexit
 import copy
 import json
 import os
+import random
 import re
 import shutil
 import tempfile
@@ -11,7 +12,7 @@ import unittest
 import unittest.mock
 
 import anlage
-from test_vorlage import FULL, sounds
+from test_vorlage import FULL, OLD, sounds
 
 REPO = tempfile.mkdtemp()
 atexit.register(shutil.rmtree, REPO)
@@ -44,17 +45,20 @@ class Check(unittest.TestCase):
             self.flow("direkt")["steps"][1]["sounds"] = [value]
             self.bad("Ansage ungültig")
             self.config = copy.deepcopy(FULL)
-            self.config["spots"] = [value]
-            self.bad("Spots ungültig")
+            self.config["lists"][0]["items"][0] = [value]
+            self.bad("Titel ungültig")
+            self.config = copy.deepcopy(FULL)
+            self.config["lists"][0]["id"] = value
+            self.bad("Name ungültig")
             self.config = copy.deepcopy(FULL)
             self.flow("direkt")["id"] = value
             self.bad("Ablauf")
 
     def test_names_never_reach_the_dialplan(self):
-        for entry in (*self.config["phones"], *self.config["flows"]):
+        for entry in (*self.config["phones"], *self.config["flows"], *self.config["lists"]):
             entry["name"] = "Zeile]; System(x)"
         self.assertEqual(anlage.problems(self.config), [])
-        self.assertNotIn("System", anlage.render_dialplan(self.config, 1) + anlage.render_music([self.config]))
+        self.assertNotIn("System", anlage.render_dialplan(self.config, 1) + anlage.render_music(self.config, {}))
 
     def test_recording_needs_notice(self):
         self.flow("hotline")["steps"][1]["sounds"] = ["welcome"]
@@ -71,10 +75,10 @@ class Check(unittest.TestCase):
 
     def test_endless_needs_limit_and_sound(self):
         self.flow("hotline")["limit"] = 0
-        self.bad("braucht eine Höchstdauer")
+        self.bad("nur mit einer Höchstdauer")
         self.flow("hotline")["limit"] = 600
-        self.flow("hotline")["steps"][4]["keys"]["2"][0]["steps"] = [{"type": "say", "sounds": ["busy"]}]
-        self.bad("braucht Musik")
+        self.flow("hotline")["steps"][4]["keys"]["2"] = [{"type": "repeat", "times": 0, "steps": [{"type": "say", "sounds": ["busy"]}]}]
+        self.bad("braucht eine Wiedergabeliste")
 
     def test_limit_does_not_end_conversation(self):
         self.flow("warteschleife")["limit"] = 300
@@ -88,7 +92,7 @@ class Check(unittest.TestCase):
         keys = hotline["steps"][4]["keys"]
         keys["3"] = [{"type": "say", "sounds": ["busy"]}, {"type": "back"}]
         self.assertEqual(anlage.problems(self.config), [])
-        self.assertIn("Goto(s,1)", anlage.render_dialplan(self.config, 1))
+        self.assertIn("Playback(busy)\n same => n,Goto(menue-hotline-", anlage.render_dialplan(self.config, 1))
         keys["3"].reverse()
         self.bad("nur am Ende einer Taste")
         keys["3"] = [{"type": "repeat", "times": 2, "steps": [{"type": "back"}]}]
@@ -99,7 +103,7 @@ class Check(unittest.TestCase):
         self.bad("sonst endet der Anruf nie")
 
     def test_music_after_free_ringing_answers_first(self):
-        self.flow("direkt")["steps"].append({"type": "ring", "phone": "haustelefon", "seconds": 30, "music": True})
+        self.flow("direkt")["steps"].append({"type": "ring", "phones": ["haustelefon"], "seconds": 30, "list": "warteschleife", "busy": []})
         text = anlage.render_dialplan(self.config, 1).split("[ablauf-direkt]")[1].split("\n[")[0]
         self.assertLess(text.index("Dial("), text.index("Answer()"))
 
@@ -111,11 +115,10 @@ class Check(unittest.TestCase):
         self.flow("direkt")["steps"][1]["sounds"] = ["gibts-nicht"]
         self.bad("gibts-nicht")
         self.config = copy.deepcopy(FULL)
-        self.config["pieces"]["hold"] = [1, 99]
+        self.config["lists"][0]["items"] = [["hold-1"], ["hold-99"]]
         self.bad("hold-99")
-        self.config["pieces"]["hold"] = []
-        self.bad("noch keine Musik ausgewählt")
-        anlage.render_dialplan(self.config, 1)  # eine laufende Version muss trotzdem starten
+        self.config["lists"][0]["items"] = []
+        self.bad("Die Liste ist leer")
 
     def test_rubbish_never_raises(self):
         def parts(value, trail=()):
@@ -134,7 +137,7 @@ class Check(unittest.TestCase):
                     config = rubbish
                 if not anlage.check(config):  # was durchgeht, muss sich auch uebersetzen lassen
                     anlage.describe(config)
-                    text = anlage.render_dialplan(config, 1) + anlage.render_music([config])
+                    text = anlage.render_dialplan(config, 1) + anlage.render_music(config, {})
                     self.assertNotIn("nan", text.lower().replace("unbekannt", ""))
 
     def test_deep_nesting(self):
@@ -230,7 +233,7 @@ class Rules(unittest.TestCase):
 
     def test_voicemail_notice_counts_only_after_the_last_ring(self):
         say = lambda name: {"type": "say", "sounds": [name]}
-        ring, mail = {"type": "ring", "phone": "haustelefon", "seconds": 30, "music": True}, {"type": "voicemail", "seconds": 60}
+        ring, mail = {"type": "ring", "phones": ["haustelefon"], "seconds": 30, "list": "warteschleife", "busy": []}, {"type": "voicemail", "seconds": 60}
         notice, plain = say("record-warning"), say("busy")
         menu = lambda *branch: {"type": "menu", "sound": "menu-select", "invalid": "invalid", "seconds": 5, "tries": 3, "fallback": "1", "keys": {"1": [plain], "2": list(branch)}}
         for steps, fine in (([notice, mail], True), ([notice, plain, mail], True), ([plain, mail], False), ([notice, ring, mail], False), ([notice, ring, plain, mail], False),
@@ -253,18 +256,65 @@ class Render(unittest.TestCase):
         config["flows"][0]["steps"].append({"type": "say", "sounds": ["redirect"]})
         self.assertIn("Playback(busy&redirect)", anlage.render_dialplan(config, 1))
 
-    def test_playlists_are_stable_and_complete(self):
-        lists = anlage.playlists(FULL)
-        self.assertEqual(lists, anlage.playlists(copy.deepcopy(FULL)))
-        for entries in lists.values():
+    def test_mixes_are_stable_and_complete(self):
+        found = anlage.mixes(FULL)
+        self.assertEqual((found, len(found)), (anlage.mixes(copy.deepcopy(FULL)), anlage.MIXES))  # nur was beim Klingeln laeuft
+        for entries in found.values():
             self.assertEqual(entries[0], "hold-1")
-            self.assertEqual(len(set(entries)), 11)
+            self.assertEqual(set(entries), {s for s in anlage.list_sounds(FULL["lists"][0])})
+            self.assertTrue(all(a.startswith("hold") != b.startswith("hold") for a, b in zip(entries, entries[1:])))
+
+    def test_mix_follows_the_rules(self):
+        entry = {"order": "list", "first": False, "items": [["a"], ["b", "c"], ["d"]], "inserts": [{"every": 2, "order": "once", "items": [["x"]]}, {"every": 1, "order": "list", "items": [["1"], ["2"]]}]}
+        self.assertEqual(anlage.mix(entry, random.Random(1)), ["a", "1", "b", "c", "x", "2", "d", "1"])
+
+    def test_old_mixes_stay_for_old_calls(self):
+        old = {"warte-0123abcd-1": ["hold-7", "spot-alt"], "warte-0123abcd-2": ["boese\n"]}
+        text = anlage.render_music(FULL, old)
+        self.assertIn("[warte-0123abcd-1]\nmode=playlist\nentry=" + anlage.SOUNDS + "/hold-7\n", text)
+        self.assertNotIn("boese", text)
+        many = {f"warte-{n:08x}-1": ["hold-7"] for n in range(2000)}
+        self.assertEqual(anlage.render_music(FULL, many).count("mode=playlist"), anlage.MAX_CLASSES)
+
+    def test_ring_several_and_busy_branch(self):
+        config = copy.deepcopy(FULL)
+        config["phones"].append({"id": "kueche", "name": "Küche", "number": "**611"})
+        ring = config["flows"][0]["steps"][0]
+        ring["phones"], ring["busy"] = ["haustelefon", "kueche"], [{"type": "say", "sounds": ["busy"]}]
+        self.assertEqual(anlage.problems(config), [])
+        text = anlage.render_dialplan(config, 1)
+        self.assertIn("Dial(PJSIP/**610@fritzbox_endpoint&PJSIP/**611@fritzbox_endpoint,60,", text)
+        self.assertIn('="BUSY"]?zweig-direkt-', text)
+        self.assertIn("\n[zweig-direkt-", text)
+        ring["phones"] = []
+        self.assertTrue(any("mindestens ein Haustelefon" in p for p in anlage.problems(config)))
+
+    def test_end_of_maximum_length(self):
+        config = copy.deepcopy(FULL)
+        hotline = next(f for f in config["flows"] if f["id"] == "hotline")
+        text = anlage.render_dialplan(config, 1)
+        self.assertIn("Set(ENDZIEL=ende-hotline)", text)
+        for bad in ({"type": "play", "list": "lied", "amount": "endless", "count": 1}, {"type": "voicemail", "seconds": 60}, {"type": "back"}):  # endlos, schon aufgezeichnet, kein Menue
+            hotline["end"] = [{"type": "say", "sounds": ["record-warning"]}, bad]
+            self.assertTrue(anlage.problems(config), bad)
+        hotline["end"] = [{"type": "ring", "phones": ["haustelefon"], "seconds": 20, "list": "", "busy": []}]
+        self.assertEqual(anlage.problems(config), [])
+        end = anlage.render_dialplan(config, 1).split("\n[ende-hotline]")[1].split("\n[")[0]
+        self.assertNotIn("TIMEOUT", end)  # sonst endete der Anruf beim Klingeln sofort
+
+    def test_back_to_menu_from_busy_branch(self):
+        config = copy.deepcopy(FULL)
+        menu = next(f for f in config["flows"] if f["id"] == "hotline")["steps"][4]
+        menu["keys"]["3"] = [{"type": "ring", "phones": ["haustelefon"], "seconds": 20, "list": "", "busy": [{"type": "back"}]}]
+        self.assertEqual(anlage.problems(config), [])
+        branch = re.search(r"\[zweig-hotline-\d+\].*?Hangup", anlage.render_dialplan(config, 1), re.S)[0]
+        self.assertRegex(branch, r"Goto\(menue-hotline-\d+,s,1\)")
 
 
 class Store(unittest.TestCase):
     def test_older_versions_stay_valid_and_sound_the_same(self):
         line = {"id": 1, "name": "", "user": "asterisk", "password": "0000000a"}
-        old = {**copy.deepcopy(FULL), "schema": 4, "fritzbox": "192.168.178.1", "lines": [line], "positions": [3, 17]}
+        old = {**copy.deepcopy(OLD), "schema": 4, "fritzbox": "192.168.178.1", "lines": [line], "positions": [3, 17]}
         del old["goodbye"]
         first = {k: v for k, v in old.items() if k not in ("fritzbox", "lines", "times")} | {
             "schema": 1, "pieces": [1, 2], "routes": {"whitelist": "direkt", "blacklist": "hotline", "unbekannt": "warteschleife"}}
@@ -275,13 +325,16 @@ class Store(unittest.TestCase):
                 anlage.write(anlage.path(name), json.dumps({"version": 4, "time": "", "user": "", "note": "", "config": config}))
             anlage.start()
             now = anlage.active()["config"]
-            self.assertEqual((anlage.active()["version"], now["goodbye"], now["positions"][1]), (4, "busy", ["position-start", "position-17", "position-ende"]))
+            self.assertEqual(anlage.active()["version"], 4)
+            hotline = next(f for f in now["flows"] if f["id"] == "hotline")
+            self.assertEqual(hotline["end"], [{"type": "say", "sounds": ["busy"]}])
+            self.assertEqual(hotline["steps"][4]["keys"]["1"][1:], [{"type": "play", "list": "hotline", "amount": "pieces", "count": 4}, {"type": "say", "sounds": ["busy"]}])
+            self.assertEqual(hotline["steps"][4]["keys"]["2"], [{"type": "play", "list": "lied", "amount": "endless", "count": 1}])
             before = anlage.read("versionen", "1.json")["config"]
-            self.assertEqual((before["lines"], before["pieces"]), ([line], {"hold": [1, 2], "song": [1, 2]}))
+            self.assertEqual((before["lines"], before["lists"][0]["items"]), ([line], [["hold-1"], ["hold-2"]]))
             with open(anlage.path(anlage.DIALPLAN)) as f:
                 text = f.read()
-            self.assertIn("POSITION_2=position-start&position-17&position-ende\n", text)
-            self.assertIn("ENDANSAGE=busy\n", text)
+            self.assertIn("L2E1_2=position-start&position-17&position-ende\n", text)
 
     def test_new_installation_needs_no_sounds(self):
         with tempfile.TemporaryDirectory() as folder, unittest.mock.patch("sys.stderr"):
@@ -289,8 +342,7 @@ class Store(unittest.TestCase):
             anlage.start()
             config = anlage.active()["config"]
             self.assertEqual((config, anlage.problems(config)), (anlage.DEFAULT, []))
-            text = anlage.render_dialplan(config, 1) + anlage.render_music([config])
-            self.assertIn("POSITIONEN=0\n", text)
+            text = anlage.render_dialplan(config, 1) + anlage.render_music(config, {})
             self.assertNotIn("Playback(", text)
             anlage.describe(config)
 

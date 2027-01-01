@@ -42,7 +42,7 @@ class Sounds(unittest.TestCase):
     def test_used_ones_stay(self):
         name = ansagen.add("spot", "Spot", "", "anna", self.good, convert)
         config = copy.deepcopy(FULL)
-        config["spots"].append(name.removeprefix("spot-"))
+        config["lists"][0]["items"].append([name])
         self.assertEqual(anlage.check(config), [])
         anlage.write(anlage.path("entwurf.json"), anlage.dump(anlage.entry(config, "", "")))
         with self.assertRaises(ValueError):
@@ -52,16 +52,15 @@ class Sounds(unittest.TestCase):
                 ansagen.delete(other)
 
     def test_song_in_pieces(self):
-        first = ansagen.add("musik-hold", "Lied, Teil 1", "", "anna", self.good, convert)
+        first = ansagen.add("musik", "Lied, Teil 1", "", "anna", self.good, convert)
         self.assertEqual(first, "hold-1001")
-        self.assertEqual(ansagen.add("musik-hold", "Lied, Teil 2", "", "anna", self.good, convert, 10), "hold-1002")
-        self.assertEqual(ansagen.add("musik-hold", "Anderes, Teil 1", "", "anna", self.good, convert), "hold-1101")
-        self.assertEqual(ansagen.add("musik-song", "Lied, Teil 1", "", "anna", self.good, convert), "song-1001")
+        self.assertEqual(ansagen.add("musik", "Lied, Teil 2", "", "anna", self.good, convert, 10), "hold-1002")
+        self.assertEqual(ansagen.add("musik", "Anderes, Teil 1", "", "anna", self.good, convert), "hold-1101")
         for song in (0, 12, "10", True):
             with self.assertRaises(ValueError):
-                ansagen.add("musik-hold", "x", "", "anna", self.good, convert, song)
+                ansagen.add("musik", "x", "", "anna", self.good, convert, song)
         config = copy.deepcopy(FULL)
-        config["pieces"]["hold"] = [1001, 1002]
+        config["lists"][0]["items"] = [["hold-1001"], ["hold-1002"]]
         self.assertEqual(anlage.check(config), [])
         anlage.write(anlage.path("entwurf.json"), anlage.dump(anlage.entry(config, "", "")))
         with self.assertRaises(ValueError):

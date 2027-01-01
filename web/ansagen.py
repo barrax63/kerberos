@@ -18,7 +18,7 @@ from lists import clean_name
 
 META = "ansagen.json"
 PREFIX = {"ansage": "eigene-", "hinweis": "hinweis-", "spot": "spot-eigen-"}
-MUSIC = {"musik-hold": "hold", "musik-song": "song"}  # ein Lied in Stuecken: <Art>-<Lied * 100 + Nummer>, Lieder ab 10
+MUSIC = {"musik": "hold"}  # ein Lied in Stuecken: hold-<Lied * 100 + Nummer>, Lieder ab 10. song-<n> gibt es nur noch von frueher
 CODECS = ("g722", "alaw", "ulaw")
 RATE, MIN_SECONDS, MAX_SECONDS, MAX_OWN, MAX_TEXT = 16000, 0.3, 120, 400, 1000
 MAX_WAV = 44 + MAX_SECONDS * RATE * 2 + 4096

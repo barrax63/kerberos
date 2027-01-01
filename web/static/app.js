@@ -629,12 +629,12 @@
       }, { label: "Als Entwurf speichern" });
     }
     function phoneDialog(phone) {
-      const config = now();
       dialog(phone ? "Haustelefon bearbeiten" : "Haustelefon hinzufügen", [
         field("Name", { name: "name", required: true, maxlength: 60, value: phone?.name }),
         field("Interne Nummer", { name: "number", required: true, maxlength: 5, pattern: "\\*\\*[1-689][0-9]{0,2}", title: "Zum Beispiel **610", placeholder: "**610", value: phone?.number }, "In der Fritzbox unter Telefonie, Telefoniegeräte."),
       ], (form) => {
         const entry = { id: phone?.id || `t${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), number: form.get("number").trim() };
+        const config = now();
         config.phones = phone ? config.phones.map((p) => p.id === phone.id ? entry : p) : [...config.phones, entry];
         return saveDraft(config, noteOr(phone ? "Haustelefon geändert" : "Haustelefon hinzugefügt"));
       }, { label: "Als Entwurf speichern" });
@@ -678,7 +678,7 @@
           h("tbody", {}, Object.entries(CALLERS).map(([list, text]) => h("tr", {}, h("td", {}, text), config.times.map((t) => h("td", {}, config.routes[key][list][t.id] ? flow[config.routes[key][list][t.id]] : h("span", { class: "dim" }, "Wie sonst"))), h("td", {}, flow[config.routes[key][list][""]])))))))));
     }
     function timeDialog(entry) {
-      const config = now(), days = entry?.days || [1, 2, 3, 4, 5, 6, 7];
+      const days = entry?.days || [1, 2, 3, 4, 5, 6, 7];
       dialog(entry ? "Zeit bearbeiten" : "Zeit hinzufügen", [
         field("Name", { name: "name", required: true, maxlength: 60, placeholder: "Zum Beispiel Nacht", value: entry?.name }),
         h("div", { class: "span" }, field("Von", { name: "from", type: "time", required: true, value: entry?.from || "22:00" }), field("Bis", { name: "to", type: "time", required: true, value: entry?.to || "07:00" })),
@@ -686,6 +686,7 @@
         h("p", { class: "dim" }, "Geht die Zeit über Mitternacht, zählt der Tag, an dem sie beginnt. Bei Überschneidungen gilt die obere."),
       ], (form) => {
         const value = { id: entry?.id || `z${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), days: form.getAll("day").map(Number), from: form.get("from").slice(0, 5), to: form.get("to").slice(0, 5) };
+        const config = now();
         config.times = entry ? config.times.map((t) => t.id === entry.id ? value : t) : [...config.times, value];
         return saveDraft(config, noteOr(entry ? "Zeit geändert" : "Zeit hinzugefügt"));
       }, { label: "Als Entwurf speichern" });
@@ -696,7 +697,7 @@
     const openFlow = (id) => open(now().flows.find((f) => f.id === id));
     const freeName = (name) => { const used = now().flows.map((f) => f.name); let out = name, n = 2; while (used.includes(out)) out = `${name} ${n++}`; return out.slice(0, 60); };
     const copyFlow = (id) => { const flow = now().flows.find((f) => f.id === id); open({ ...flow, id: newId(), name: freeName(`${flow.name.slice(0, 48)}, Kopie`) }, true); };
-    const newFlow = () => { if (editing) return toast("Bitte erst den offenen Ablauf speichern oder schließen."); open({ id: newId(), name: freeName("Neuer Ablauf"), limit: 0, steps: [{ type: "pause", seconds: 1 }, ...(speech().length ? [{ type: "say", sounds: [firstSpeech()] }] : [])] }, true); };
+    const newFlow = () => { if (editing) return toast("Bitte erst den offenen Ablauf speichern oder schließen."); open({ id: newId(), name: freeName("Neuer Ablauf"), limit: 0, end: [], steps: [{ type: "pause", seconds: 1 }, ...(speech().length ? [{ type: "say", sounds: [firstSpeech()] }] : [])] }, true); };
     function dropFlow(id) {
       const config = now(), flow = config.flows.find((f) => f.id === id), users = Object.entries(config.routes).filter(([, rule]) => Object.values(rule).some((choice) => Object.values(choice).includes(id))).map(([key]) => ruleName(config, key));
       if (users.length) return toast(`„${flow.name}“ wird noch benutzt: ${users.join(", ")}. Bitte dort zuerst einen anderen Ablauf wählen.`);
@@ -705,17 +706,16 @@
     const speech = () => data.sounds.filter((x) => x.kind === "ansage");
     const firstSpeech = () => speech()[0]?.name || "";
     const STEPS = {
-      say: ["Ansage", "sound", "Spielt eine oder mehrere Ansagen ab", () => ({ sounds: [firstSpeech()] })],
-      ring: ["Haustelefon klingelt", "calls", "Ruft ein Telefon im Haus an, bis jemand abhebt", (c) => ({ phone: c.phones[0].id, seconds: 60, music: false })],
+      say: ["Abspielen", "sound", "Ansagen oder eine Wiedergabeliste mit Musik und Spots", () => ({ sounds: [firstSpeech()] })],
+      ring: ["Haustelefon klingelt", "calls", "Ruft Telefone im Haus an, bis jemand abhebt", (c) => ({ phones: c.phones.slice(0, 1).map((p) => p.id), seconds: 60, list: "", busy: [] })],
       menu: ["Menü", "menu", "Der Anrufer wählt mit einer Taste, wie es weitergeht", () => ({ sound: firstSpeech(), invalid: firstSpeech(), seconds: 5, tries: 3, fallback: "1", keys: { 1: [{ type: "say", sounds: [firstSpeech()] }] } })],
       voicemail: ["Voicemail", "mic", "Signalton, dann nimmt sie eine Nachricht auf", () => ({ seconds: 180 })],
-      round: ["Warteschleife", "repeat", "Musik, „Sie sind Anrufer Nummer …“ und ein Spot", () => ({ music: "hold" })],
-      music: ["Musik", "music", "Ein Musikstück", () => ({ music: "hold" })],
       pause: ["Pause", "clock", "Stille", () => ({ seconds: 1 })],
-      repeat: ["Wiederholen", "repeat", "Spielt die Bausteine darin mehrmals", () => ({ times: 3, steps: [{ type: "round", music: "hold" }] })],
+      repeat: ["Wiederholen", "repeat", "Spielt die Bausteine darin mehrmals", () => ({ times: 3, steps: [{ type: "say", sounds: [firstSpeech()] }] })],
       record: ["Aufzeichnen", "mic", "Zeichnet den Anruf ab hier auf, nur nach einem Hinweis", () => ({})],
       back: ["Zurück zum Menü", "undo", "Nur am Ende einer Taste", () => ({})],
     };
+    const kindOfStep = (step) => STEPS[step.type === "play" ? "say" : step.type];
     let inspectTimer, inspected = 0;
     // Prueft beim Server, waehrend man bearbeitet
     function inspect() {
@@ -739,28 +739,34 @@
       const select = (label, options, object, key, again) => h("label", {}, label, h("select", { onchange: (e) => { object[key] = e.target.value; again ? rebuild() : changed(); } }, options.map(([value, text]) => h("option", { value, selected: value === object[key] }, text))));
       const number = (label, object, key, min, max, step = 1) => h("label", {}, label, h("input", { type: "number", min, max, step, required: true, value: object[key], oninput: (e) => { object[key] = e.target.value === "" ? null : Number(e.target.value); changed(); } }));
       const check = (label, on, set) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: on, onchange: (e) => { set(e.target.checked); rebuild(); } }), label);
-      const MUSIC = [["hold", "Warteschleife"], ["song", "Lied"]];
+      const LISTS = config.lists.map((l) => [l.id, l.name]);
+      // "Abspielen" ist entweder say (Ansagen) oder play (Wiedergabeliste)
+      const become = (step, values) => { for (const key of Object.keys(step)) delete step[key]; Object.assign(step, values); rebuild(); };
+      const source = (step) => h("label", {}, "Was", h("select", { onchange: (e) => become(step, e.target.value === "say" ? { type: "say", sounds: [firstSpeech()] } : { type: "play", list: config.lists[0]?.id || "", amount: "pieces", count: 3 }) }, h("option", { value: "say", selected: step.type === "say" }, "Ansagen"), h("option", { value: "play", selected: step.type === "play" }, "Wiedergabeliste")));
       const soundPick = (label, object, key, extra) => h("div", { class: "pick" }, select(label, [...(speech().some((x) => x.name === object[key]) ? [] : [[object[key], object[key] ? `${object[key]} (fehlt)` : "Bitte zuerst eine Ansage aufnehmen"]]), ...speech().map((x) => [x.name, x.notice ? `${x.label} (mit Hinweis)` : x.label])], object, key),
         iconButton("play", "Anhören", (e) => { const button = e.currentTarget, face = (on) => button.replaceChildren(icon(on ? "stop" : "play")); playTone(button, async (context) => { const response = await fetch(`/api/sounds/file/${object[key]}`); if (!response.ok) throw new Error(); return context.decodeAudioData(await response.arrayBuffer()); }, () => face(false)); face(tone?.key === button); }), extra);
       const details = {
-        say: (s) => [s.sounds.map((_, i) => soundPick(s.sounds.length > 1 ? `${i + 1}. Ansage` : "Ansage", s.sounds, i, s.sounds.length > 1 && iconButton("close", "Diese Ansage entfernen", () => { s.sounds.splice(i, 1); rebuild(); }))),
+        say: (s) => [source(s), s.sounds.map((_, i) => soundPick(s.sounds.length > 1 ? `${i + 1}. Ansage` : "Ansage", s.sounds, i, s.sounds.length > 1 && iconButton("close", "Diese Ansage entfernen", () => { s.sounds.splice(i, 1); rebuild(); }))),
           s.sounds.length < 20 && h("button", { type: "button", class: "btn small", onclick: () => { s.sounds.push(s.sounds[s.sounds.length - 1]); rebuild(); } }, icon("plus"), "Weitere Ansage")],
-        ring: (s) => [select("Telefon", config.phones.map((p) => [p.id, p.name]), s, "phone"), number("Höchstens (Sekunden)", s, "seconds", 10, 600), check("Musik und Spots statt Freizeichen", s.music, (v) => { s.music = v; })],
+        play: (s) => [source(s), LISTS.length ? select("Wiedergabeliste", LISTS, s, "list") : h("p", { class: "dim" }, "Es gibt noch keine Wiedergabeliste. Leg sie unter Einrichtung an."), select("Wie lange", [["pieces", "Anzahl Titel"], ["minutes", "Minuten"], ["endless", "Bis zur Höchstdauer"]], s, "amount", true), s.amount !== "endless" && number(s.amount === "pieces" ? "Titel" : "Minuten", s, "count", 1, 100)],
+        ring: (s) => [h("fieldset", { class: "phones" }, h("legend", {}, config.phones.length > 1 ? "Telefone, klingeln zugleich" : "Telefon"), config.phones.map((p) => check(p.name, s.phones.includes(p.id), (v) => { s.phones = config.phones.map((q) => q.id).filter((id) => id === p.id ? v : s.phones.includes(id)); }))),
+          number("Höchstens (Sekunden)", s, "seconds", 10, 600), select("Der Anrufer hört", [["", "Freizeichen"], ...LISTS], s, "list"), check("Eigener Weg, wenn besetzt ist", s.busy.length > 0, (v) => { s.busy = v ? [{ type: "say", sounds: [firstSpeech()] }] : []; })],
         pause: (s) => [number("Sekunden", s, "seconds", 0.1, 60, 0.1)], voicemail: (s) => [number("Längste Nachricht (Sekunden)", s, "seconds", 10, 600)],
-        music: (s) => [select("Musik", MUSIC, s, "music")], round: (s) => [select("Musik", MUSIC, s, "music")], record: () => [], back: () => [],
+        record: () => [], back: () => [],
         repeat: (s) => [s.times > 0 || s.times === null ? number("Wie oft", s, "times", 1, 50) : null, check("Bis zur Höchstdauer", s.times === 0, (v) => { s.times = v ? 0 : 3; })],
         menu: (s) => [soundPick("Ansage im Menü", s, "sound"), soundPick("Bei falscher Taste", s, "invalid"), number("Zeit für eine Taste (Sekunden)", s, "seconds", 1, 30), number("Versuche", s, "tries", 1, 10), select("Ohne Taste weiter wie", Object.keys(s.keys).sort().map((k) => [k, `Taste ${k}`]), s, "fallback")],
       };
-      const inside = (step, target) => step === target || (step.steps || []).some((x) => inside(x, target)) || Object.values(step.keys || {}).some((l) => l.some((x) => inside(x, target)));
+      const within = (step) => [step.steps, step.busy, ...Object.values(step.keys || {})].filter(Boolean);
+      const inside = (step, target) => step === target || within(step).some((l) => l.some((x) => inside(x, target)));
       // Ablegen: vor den Baustein, auf den man zieht, oder ans Ende der Liste
       const dropZone = (el, list, at) => {
-        el.addEventListener("dragover", (e) => { if (!dragged || inside(dragged.list[dragged.index], list[at]) || dragged.list[dragged.index].steps === list || Object.values(dragged.list[dragged.index].keys || {}).includes(list)) return; e.preventDefault(); e.stopPropagation(); el.classList.add("over"); });
+        el.addEventListener("dragover", (e) => { if (!dragged || inside(dragged.list[dragged.index], list[at]) || (function holds(step) { return within(step).some((l) => l === list || l.some(holds)); })(dragged.list[dragged.index])) return; e.preventDefault(); e.stopPropagation(); el.classList.add("over"); });
         el.addEventListener("dragleave", () => el.classList.remove("over"));
         el.addEventListener("drop", (e) => { if (!el.classList.contains("over")) return; e.preventDefault(); e.stopPropagation(); const target = list[at], [step] = dragged.list.splice(dragged.index, 1); list.splice(target ? list.indexOf(target) : list.length, 0, step); dragged = null; rebuild(); });
       };
       function picker(list, inMenu) {
         const box = dialog("Baustein hinzufügen", h("div", { class: "kinds" }, Object.entries(STEPS).filter(([type]) => type !== "back" || inMenu).map(([type, [title, sign, text, make]]) => h("button", { type: "button", class: "kind", onclick: () => {
-          const end = list[list.length - 1], final = end && (end.type === "menu" || end.type === "back" || (end.type === "repeat" && end.times === 0)); // danach kommt nichts mehr
+          const end = list[list.length - 1], final = end && (end.type === "menu" || end.type === "back" || (end.type === "repeat" && end.times === 0) || end.amount === "endless"); // danach kommt nichts mehr
           list.splice(final ? list.length - 1 : list.length, 0, { type, ...make(config) }); box.close(); rebuild();
         } }, icon(sign), h("span", {}, h("strong", {}, title), h("small", {}, text))))), async () => {});
         box.classList.add("wide"); box.querySelector(".buttons .primary").remove();
@@ -768,13 +774,14 @@
       const blocks = (list, path, inMenu) => {
         const add = h("button", { type: "button", class: "btn add", onclick: () => picker(list, inMenu) }, icon("plus"), "Baustein hinzufügen"); dropZone(add, list, list.length);
         return h("div", { class: "blocks" }, list.map((step, i) => {
-          const key = `${path}.${i}`, [title, sign] = STEPS[step.type], swap = (to) => { [list[i], list[to]] = [list[to], list[i]]; rebuild(`${path}.${to}`); };
+          const key = `${path}.${i}`, [title, sign] = kindOfStep(step), swap = (to) => { [list[i], list[to]] = [list[to], list[i]]; rebuild(`${path}.${to}`); };
           const grip = h("div", { class: "grip", draggable: "true", title: "Ziehen zum Verschieben" }, icon(sign), h("strong", {}, title));
           const el = h("div", { class: `block ${step.type}`, "data-key": key, tabindex: -1, role: "group", "aria-label": title }, h("div", { class: "block-head" }, grip, h("div", { class: "tools" },
             i > 0 && iconButton("up", `${title} nach oben`, () => swap(i - 1)), i < list.length - 1 && iconButton("down", `${title} nach unten`, () => swap(i + 1)),
             iconButton("copy", `${title} verdoppeln`, () => { list.splice(i + 1, 0, structuredClone(step)); rebuild(`${path}.${i + 1}`); }), iconButton("trash", `${title} entfernen`, () => { list.splice(i, 1); rebuild(); }, "delete"))),
             details[step.type](step).flat().some(Boolean) ? h("div", { class: "fields" }, details[step.type](step)) : null,
             step.steps && blocks(step.steps, `${key}.s`, false),
+            step.busy?.length ? h("section", { class: "branch busy" }, h("div", { class: "block-head" }, h("strong", {}, "Wenn besetzt ist")), blocks(step.busy, `${key}.b`, inMenu)) : null,
             step.keys && h("div", { class: "branches" }, Object.keys(step.keys).sort().map((k) => h("section", { class: "branch" }, h("div", { class: "block-head" },
               h("label", { class: "digit" }, "Taste", h("select", { onchange: (e) => { const to = e.target.value; step.keys[to] = step.keys[k]; delete step.keys[k]; if (step.fallback === k) step.fallback = to; rebuild(); } }, [..."1234567890*#"].filter((d) => d === k || !step.keys[d]).map((d) => h("option", { value: d, selected: d === k }, d)))),
               Object.keys(step.keys).length > 1 && iconButton("trash", `Taste ${k} entfernen`, () => { delete step.keys[k]; if (step.fallback === k) step.fallback = Object.keys(step.keys).sort()[0]; rebuild(); }, "delete")), blocks(step.keys[k], `${key}.k${k}`, true))),
@@ -789,32 +796,73 @@
         try { const config = merged(), name = flow.name; const keep = editing; editing = null; try { await saveDraft(config, noteOr(`Ablauf „${name}“ bearbeitet`.slice(0, 60))); } catch (err) { editing = keep; throw err; } closeEditor(); } catch (err) { save.disabled = false; toast(err.message); }
       } }, "Als Entwurf speichern");
       body.replaceChildren(h("section", { class: "panel editor-bar" }, h("div", { class: "fields" }, h("label", {}, "Name des Ablaufs", h("input", { name: "flow-name", maxlength: 60, autocomplete: "off", value: flow.name, oninput: (e) => { flow.name = e.target.value.trim(); changed(); } })),
-        check("Höchstdauer begrenzen", flow.limit > 0 || flow.limit === null, (v) => { flow.limit = v ? 600 : 0; }), flow.limit !== 0 && number("Höchstdauer (Sekunden)", flow, "limit", 30, 3600)),
+        check("Höchstdauer begrenzen", flow.limit > 0 || flow.limit === null, (v) => { flow.limit = v ? 600 : 0; if (!v) flow.end = []; }), flow.limit !== 0 && number("Höchstdauer (Sekunden)", flow, "limit", 30, 3600)),
       h("div", { class: "tools" }, h("button", { type: "button", class: "btn", onclick: () => JSON.stringify(flow) === editing.before ? closeEditor() : dialog("Änderungen verwerfen?", h("p", {}, `Was du an „${flow.name}“ geändert hast, geht verloren.`), async () => closeEditor(), { label: "Verwerfen", danger: true }) }, "Schließen"), save),
       h("div", { class: "verdict", role: "status", "aria-live": "polite" })),
-      h("div", { class: "canvas", "data-scroll": "editor", tabindex: -1 }, blocks(flow.steps, "b", false), h("p", { class: "dim" }, "Danach legt die Anlage auf.")));
+      h("div", { class: "canvas", "data-scroll": "editor", tabindex: -1 }, blocks(flow.steps, "b", false), h("p", { class: "dim" }, "Danach legt die Anlage auf."),
+        flow.limit !== 0 && h("section", { class: "panel limit" }, h("header", {}, h("h2", {}, "Wenn die Höchstdauer erreicht ist", h("small", { class: "dim" }, "Gilt nicht, während das Haustelefon klingelt oder jemand spricht. Ohne Baustein legt die Anlage auf."))), blocks(flow.end, "e", false))));
       verdict();
     }
 
-    // Ein Lied besteht aus mehreren Stuecken
-    const songs = (kind) => { const out = {}; for (const x of data.sounds) { const m = x.name.match(/^(hold|song)-(\d+)$/); if (m?.[1] === kind) { const id = Math.floor(m[2] / 100); (out[id] ||= { label: x.label.replace(/, Teil \d+$/, ""), pieces: [] }).pieces.push(Number(m[2])); } } for (const x of Object.values(out)) x.pieces.sort((a, b) => a - b); return out; };
-    function spotsDialog() {
-      const config = now(), spots = data.sounds.filter((x) => x.kind === "spot").map((x) => [x.name.slice(5), x.label]), positions = config.positions;
-      const music = (kind, label) => { const all = songs(kind), set = config.pieces[kind].length ? Math.floor(config.pieces[kind][0] / 100) : ""; return h("label", {}, label, h("select", { name: kind }, h("option", { value: "" }, "Keine"), Object.entries(all).map(([id, x]) => h("option", { value: id, selected: id === String(set) }, x.label)))); };
-      const words = (value, change, none) => h("select", { onchange: (e) => change(e.target.value), "aria-label": "Ansage" }, none && h("option", { value: "" }, none), speech().map((x) => h("option", { value: x.name, selected: x.name === value }, x.label)));
-      // Jede Durchsage ist eine Folge von Ansagen, zum Beispiel "Sie sind Anrufer Nummer", "drei"
-      const places = h("div", { class: "places" }), draw = () => places.replaceChildren(...positions.map((list, i) => h("div", { class: "place" }, h("strong", {}, `${i + 1}.`), list.map((name, k) => words(name, (v) => { if (v) list[k] = v; else { list.splice(k, 1); if (!list.length) positions.splice(i, 1); } draw(); }, "Entfernen")),
-        list.length < 5 && iconButton("plus", "Ansage anhängen", () => { list.push(firstSpeech()); draw(); }))), positions.length < 20 && speech().length ? h("button", { type: "button", class: "btn add", onclick: () => { positions.push([firstSpeech()]); draw(); } }, icon("plus"), "Weitere Durchsage") : h("span", { class: "dim" }, speech().length ? "" : "Dafür gibt es noch keine Ansagen.")); draw();
-      dialog("Musik, Spots und Warteposition", [h("div", { class: "choices" }, music("hold", "Musik der Warteschleife"), music("song", "Musik „Lied“")),
-        h("fieldset", {}, h("legend", {}, "Spots"), spots.length ? h("div", { class: "checks" }, spots.map(([id, text]) => h("label", {}, h("input", { type: "checkbox", name: "spot", value: id, checked: config.spots.includes(id) }), text))) : h("p", { class: "dim" }, "Noch keine. Musik und Spots fügst du unter Ansagen hinzu.")),
-        h("fieldset", {}, h("legend", {}, "Durchsagen zur Warteposition, der Reihe nach"), places),
-        h("label", {}, "Ansage am Ende der Höchstdauer", words(config.goodbye, (v) => { config.goodbye = v; }, "Keine, nur auflegen"))],
+    // ---- Wiedergabelisten ----
+    const nameOf = (sound) => data.sounds.find((x) => x.name === sound)?.label || sound;
+    const songOf = (sound) => { const m = sound.match(/^(hold|song)-(\d+)$/); return m && `${m[1]}-${Math.floor(m[2] / 100)}`; };
+    // Die Teile eines Lieds sind einzelne Titel, stehen in der Anzeige aber in einer Zeile
+    function rowsOf(items) {
+      const out = [];
+      items.forEach((item, i) => { const song = item.length === 1 && songOf(item[0]), last = out[out.length - 1]; if (song && last?.song === song) last.count++; else out.push({ at: i, count: 1, song }); });
+      return out;
+    }
+    const titleOf = (items, row) => row.song ? `${nameOf(items[row.at][0]).replace(/, Teil \d+$/, "")}${row.count > 1 ? `, ${row.count} Teile` : ""}` : items[row.at].map(nameOf).join(" + ");
+    // Auswahl aller Tondateien; ein Lied bringt alle seine Teile mit
+    function sources() {
+      const groups = { Musik: [], Spots: [], Ansagen: [] }, songs = {};
+      for (const x of data.sounds) { const song = songOf(x.name); if (song) (songs[song] ||= []).push(x.name); else groups[x.kind === "spot" ? "Spots" : "Ansagen"].push([x.name, x.label, [[x.name]]]); }
+      for (const [id, parts] of Object.entries(songs)) { parts.sort((a, b) => a.split("-")[1] - b.split("-")[1]); groups.Musik.push([id, nameOf(parts[0]).replace(/, Teil \d+$/, ""), parts.map((n) => [n])]); }
+      return groups;
+    }
+    function titles(items, redrawAll) {
+      const box = h("div", { class: "titles" }), groups = sources(), draw = () => {
+        const rows = rowsOf(items), move = (from, to) => { const a = rows[from], b = rows[to], part = items.splice(a.at, a.count); items.splice(to > from ? b.at + b.count - a.count : b.at, 0, ...part); draw(); };
+        const pick = (label, done, kinds) => h("select", { "aria-label": label, onchange: (e) => { const [group, i] = e.target.value.split(":"); done(groups[group][i]); draw(); } }, h("option", { value: "" }, label), kinds.filter((g) => groups[g].length).map((g) => h("optgroup", { label: g }, groups[g].map(([, text], i) => h("option", { value: `${g}:${i}` }, text)))));
+        box.replaceChildren(h("ol", {}, rows.map((row, i) => h("li", {}, h("span", {}, titleOf(items, row)), h("div", { class: "tools" },
+          i > 0 && iconButton("up", "Nach oben", () => move(i, i - 1)), i < rows.length - 1 && iconButton("down", "Nach unten", () => move(i, i + 1)),
+          iconButton("close", "Entfernen", () => { items.splice(row.at, row.count); draw(); })),
+          !row.song && items[row.at].length < 5 && pick("Direkt danach …", ([, , add]) => items[row.at].push(add[0][0]), ["Ansagen", "Spots"])))),
+          Object.values(groups).some((g) => g.length) ? pick("Titel hinzufügen …", ([, , add]) => items.push(...structuredClone(add).slice(0, 100 - items.length)), ["Musik", "Spots", "Ansagen"]) : h("p", { class: "dim" }, "Dafür brauchst du zuerst Musik, Spots oder Ansagen, siehe Ansagen."));
+      };
+      draw(); return box;
+    }
+    function listDialog(entry) {
+      const list = entry ? structuredClone(entry) : { id: newId(), name: "", order: "shuffle", first: false, items: [], inserts: [] };
+      const inserts = h("div", { class: "inserts" }), option = (value, text, on) => h("option", { value, selected: value === on }, text);
+      const first = h("label", { class: "check", hidden: list.order !== "shuffle" }, h("input", { type: "checkbox", checked: list.first, onchange: (e) => { list.first = e.target.checked; } }), "Der erste Titel läuft immer zuerst");
+      const draw = () => inserts.replaceChildren(...list.inserts.map((insert, i) => h("fieldset", { class: "insert" }, h("legend", {}, "Dazwischen einstreuen"), h("div", { class: "fields" },
+        h("label", {}, "Nach jedem wievielten Titel", h("input", { type: "number", min: 1, max: 50, required: true, value: insert.every, oninput: (e) => { insert.every = Number(e.target.value); } })),
+        h("label", {}, "Reihenfolge", h("select", { onchange: (e) => { insert.order = e.target.value; } }, option("shuffle", "Zufällig", insert.order), option("list", "Der Reihe nach", insert.order), option("once", "Der Reihe nach, nur einmal", insert.order))),
+        iconButton("trash", "Einlage entfernen", () => { list.inserts.splice(i, 1); draw(); }, "delete")), titles(insert.items))),
+        list.inserts.length < 4 && h("button", { type: "button", class: "btn add", onclick: () => { list.inserts.push({ every: 1, order: "shuffle", items: [] }); draw(); } }, icon("plus"), "Etwas einstreuen"));
+      draw();
+      dialog(entry ? "Wiedergabeliste bearbeiten" : "Neue Wiedergabeliste", [
+        h("div", { class: "choices" }, field("Name", { name: "name", required: true, maxlength: 60, value: list.name }), h("label", {}, "Reihenfolge", h("select", { onchange: (e) => { list.order = e.target.value; first.hidden = list.order !== "shuffle"; } }, option("shuffle", "Zufällig, ohne Wiederholung", list.order), option("list", "Der Reihe nach", list.order)))),
+        h("fieldset", {}, h("legend", {}, "Titel"), titles(list.items)), first, inserts],
       (form) => {
-        const chosen = form.getAll("spot");
-        config.spots = [...config.spots.filter((x) => chosen.includes(x)), ...chosen.filter((x) => !config.spots.includes(x))];
-        for (const kind of ["hold", "song"]) { const id = form.get(kind); config.pieces[kind] = id === "" ? [] : songs(kind)[id].pieces.slice(0, 50); }
-        return saveDraft(config, noteOr("Musik und Spots geändert"));
+        const config = now(); // frisch, sonst stuende sie nach einer Fehlermeldung doppelt darin
+        list.name = form.get("name").trim().replace(/\s+/g, " ");
+        config.lists = entry ? config.lists.map((l) => l.id === list.id ? list : l) : [...config.lists, list];
+        return saveDraft(config, noteOr(`Liste „${list.name}“ ${entry ? "geändert" : "hinzugefügt"}`.slice(0, 60)));
       }, { label: "Als Entwurf speichern" }).classList.add("wide");
+    }
+    const inSteps = (steps, test) => steps.some((s) => test(s) || [s.steps, s.busy, ...Object.values(s.keys || {})].some((l) => l && inSteps(l, test)));
+    function dropList(list) {
+      const config = now(), users = config.flows.filter((f) => inSteps([...f.steps, ...f.end], (s) => s.list === list.id)).map((f) => f.name);
+      if (users.length) return toast(`„${list.name}“ wird noch benutzt: ${users.join(", ")}.`);
+      drop("lists", list, `Liste „${list.name}“ gelöscht`.slice(0, 60));
+    }
+    function listsPanel() {
+      const config = now();
+      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Wiedergabelisten"), config.lists.length < 30 && iconButton("plus", "Wiedergabeliste hinzufügen", () => listDialog())), config.lists.length ? h("ul", { class: "rows items" },
+        config.lists.map((l) => item(l.name, `${rowsOf(l.items).map((r) => titleOf(l.items, r)).join(", ").slice(0, 90)}${l.inserts.length ? ", mit Einlagen" : ""}`, iconButton("edit", "Liste bearbeiten", () => listDialog(l)), iconButton("trash", "Liste löschen", () => dropList(l), "delete")))) : empty("Musik, Spots und Ansagen, die nacheinander laufen, zum Beispiel beim Warten."));
     }
     function timesPanel(texts) {
       const config = now();
@@ -881,7 +929,7 @@
           h("button", { type: "button", class: "primary", "data-right": "publish", disabled: problems.length > 0, onclick: publishDialog }, "Veröffentlichen"))),
       h("div", { class: "area", "data-scroll": "changes", tabindex: 0, role: "region", "aria-label": "Änderungen" }, problems.length ? h("ul", { class: "problems" }, problems.map((x) => h("li", {}, x))) : null, difference(active.about, draft.about))) : "",
       h("div", { class: "detail" }, h("div", { class: "stack", "data-scroll": "flows", tabindex: 0, role: "region", "aria-label": "Regeln und Abläufe" }, rulesPanel(), flows.map((b) => block(b, iconButton("edit", "Ablauf bearbeiten", () => openFlow(b.flow)), iconButton("copy", "Ablauf kopieren", () => copyFlow(b.flow)), iconButton("trash", "Ablauf löschen", () => dropFlow(b.flow), "delete")))),
-        h("div", { class: "stack", "data-scroll": "general", tabindex: 0, role: "region", "aria-label": "Allgemeines und Versionen" }, general.map((b) => b.title === "Zeiten" ? timesPanel(b.lines) : b.title === "Anschlüsse" ? linesPanel() : b.title === "Haustelefone" ? phonesPanel() : b.title === "Musik und Spots" ? block(b, iconButton("edit", "Musik, Spots und Warteposition ändern", spotsDialog)) : block(b)), mailPanel(),
+        h("div", { class: "stack", "data-scroll": "general", tabindex: 0, role: "region", "aria-label": "Allgemeines und Versionen" }, general.map((b) => b.title === "Zeiten" ? timesPanel(b.lines) : b.title === "Anschlüsse" ? linesPanel() : b.title === "Haustelefone" ? phonesPanel() : b.title === "Wiedergabelisten" ? listsPanel() : block(b)), mailPanel(),
           h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Versionen")), h("ul", { class: "rows versions" }, versions.map((v) => h("li", {}, h("div", { class: "who" }, h("strong", {}, `Version ${v.version}`, v.version === active.version ? h("span", { class: "badge whitelist" }, "Aktiv") : null), h("span", {}, when(v.time), v.user && ` · ${v.user}`), v.note && h("span", { class: "note" }, v.note)),
             v.version === active.version ? null : iconButton("undo", `Version ${v.version} als Entwurf zurückholen`, () => replacing(() => send("restore", { version: v.version }, `Version ${v.version} ist jetzt der Entwurf`))))))))));
     }
@@ -985,7 +1033,7 @@
       };
       const box = dialog(source ? "Ansage hochladen" : "Ansage aufnehmen", [
         h("div", { class: "booth" }, !source && record, listenTo, meter, state),
-        h("label", {}, "Art", h("select", { name: "kind", onchange: () => { if (last) use(last); } }, [["ansage", "Ansage"], ["hinweis", "Ansage mit Hinweis auf die Aufzeichnung"], ["spot", "Spot"], ...(source ? [["musik-hold", "Musik für die Warteschleife"], ["musik-song", "Musik „Lied“"]] : [])].map(([value, text]) => h("option", { value }, text)))),
+        h("label", {}, "Art", h("select", { name: "kind", onchange: () => { if (last) use(last); } }, [["ansage", "Ansage"], ["hinweis", "Ansage mit Hinweis auf die Aufzeichnung"], ["spot", "Spot"], ...(source ? [["musik", "Musik"]] : [])].map(([value, text]) => h("option", { value }, text)))),
         h("label", {}, "Name", h("input", { name: "label", required: true, maxlength: 60, autocomplete: "off", value: source ? source.name.replace(/\.\w+$/, "").slice(0, 60) : undefined })),
         h("label", {}, "Text", h("textarea", { name: "text", rows: 3, maxlength: 1000, placeholder: "Was ist zu hören? Steht später in den Anrufdetails." })),
       ], async (form) => {
@@ -1018,7 +1066,7 @@
       for (const [title, test] of GROUPS) {
         const some = found.filter(test); if (!some.length) continue;
         out.push(h("div", { class: "group" }, title), h("ul", { class: "rows" }, some.map((x) => h("li", { class: "row-sound" }, soundButton(x),
-          h("div", { class: "who" }, h("strong", {}, x.label), x.text && h("span", {}, x.text), h("small", { class: "dim" }, [x.used.length ? `Zu hören in: ${x.used.join(", ")}` : "Nicht verwendet", x.notice && "Hinweis auf die Aufzeichnung", x.kind === "musik" && (x.name.startsWith("hold") ? "Für die Warteschleife" : "Lied")].filter(Boolean).join(" · "))),
+          h("div", { class: "who" }, h("strong", {}, x.label), x.text && h("span", {}, x.text), h("small", { class: "dim" }, [x.used.length ? `Zu hören in: ${x.used.join(", ")}` : "Nicht verwendet", x.notice && "Hinweis auf die Aufzeichnung"].filter(Boolean).join(" · "))),
           h("span", { class: "num dim" }, clock(Math.max(1, Math.round(x.seconds)))),
           h("div", { class: "tools" }, x.kind !== "technik" && iconButton("edit", "Name und Text bearbeiten", () => editSound(x)), x.kind !== "technik" && iconButton("trash", "Löschen", () => removeSound(x), "delete"))))));
       }
