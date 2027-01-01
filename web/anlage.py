@@ -738,7 +738,8 @@ def render_dialplan(config, version):
                     if limited:
                         context.add('Set(TIMEOUT(absolute)=${IF($[${FRIST}>${EPOCH}]?$[${FRIST}-${EPOCH}]:1)})')
                     if step["busy"]:
-                        context.add(f'GotoIf($["${{DIALSTATUS}}"="BUSY"]?{branch(f"zweig-{flow["id"]}-{n}", step["busy"], limited, back, answered)},s,1)')
+                        target = branch(f"zweig-{flow['id']}-{n}", step["busy"], limited, back, answered)
+                        context.add(f'GotoIf($["${{DIALSTATUS}}"="BUSY"]?{target},s,1)')
                 elif kind == "record":
                     context.add("Gosub(aufzeichnen,s,1)")
                 elif kind == "back":
@@ -814,7 +815,8 @@ def render_dialplan(config, version):
             entry.add(f"Set(TIMEOUT(absolute)={flow['limit']})")
             entry.add(f"Set(FRIST=$[${{EPOCH}}+{flow['limit']}])")
             if flow["end"]:
-                entry.add(f"Set(ENDZIEL={branch(f'ende-{flow["id"]}', flow['end'], False, '')})")
+                target = branch(f"ende-{flow['id']}", flow["end"], False, "")
+                entry.add(f"Set(ENDZIEL={target})")
         steps(entry, flow["steps"], flow["limit"] > 0, answered=False)
         entry.add("Hangup()")
         for context in contexts:
