@@ -270,8 +270,14 @@
   const PAGES = {
     "/"(root) {
       const status = h("div", { class: "status" }), list = h("div");
-      root.append(head("Übersicht", addButton()), status, h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Letzte Anrufe"), h("a", { href: "/calls/" }, "Alle Anrufe")), list));
+      const start = h("section", { class: "panel start", hidden: true, "data-right": "config" }, h("header", {}, h("h2", {}, "Erste Schritte")), h("ol", {},
+        h("li", {}, "Lege in der Fritzbox unter Telefonie, Telefoniegeräte ein IP-Telefon an, das nur auf die Nummer für Kerberos reagiert."),
+        h("li", {}, "Trage es unter ", h("a", { href: "/setup/" }, "Einrichtung"), " bei Anschlüsse ein, zusammen mit der Adresse der Fritzbox, und veröffentliche."),
+        h("li", {}, "Ruf die Nummer an. Dein Haustelefon klingelt, und der Anruf erscheint hier."),
+        h("li", {}, "Nimm unter ", h("a", { href: "/sounds/" }, "Ansagen"), " eigene Ansagen auf und baue daraus Abläufe.")));
+      root.append(head("Übersicht", addButton()), start, status, h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Letzte Anrufe"), h("a", { href: "/calls/" }, "Alle Anrufe")), list));
       return () => {
+        start.hidden = state.ready;
         const s = state.status, today = new Date().setHours(0, 0, 0, 0) / 1000, month = Date.now() / 1000 - 30 * 86400;
                 const ok = s.running && s.registered;
         const todays = state.calls.filter((c) => c.start >= today);
@@ -516,7 +522,7 @@
   }
 
   // ---- Verwaltung ----
-  const EVENTS = { login: "Angemeldet", "login-password": "Passwort", "login-totp": "TOTP-Code", "login-locked": "Anmeldung (gesperrt)", logout: "Abgemeldet", "logout-all": "Überall abgemeldet", "list-change": "Liste geändert", "lists-export": "Listen heruntergeladen", "recording-open": "Aufnahme geöffnet", "recording-delete": "Aufnahme gelöscht", "live-listen": "Mitgehört", "config-draft": "Entwurf gespeichert", "config-discard": "Entwurf verworfen", "config-publish": "Einrichtung veröffentlicht", "config-export": "Einrichtung heruntergeladen", code: "TOTP-Code", "sound-add": "Ansage hinzugefügt", "sound-edit": "Ansage umbenannt", "sound-delete": "Ansage gelöscht", "mail-save": "E-Mail eingestellt", "mail-test": "Testnachricht verschickt", "user-invite": "Benutzer eingeladen", "user-join": "Einladung angenommen", "user-role": "Rolle geändert", "user-remove": "Benutzer entfernt" };
+  const EVENTS = { login: "Angemeldet", "login-password": "Passwort", "login-totp": "TOTP-Code", "login-locked": "Anmeldung (gesperrt)", logout: "Abgemeldet", "logout-all": "Überall abgemeldet", "list-change": "Liste geändert", "lists-export": "Listen heruntergeladen", "recording-open": "Aufnahme geöffnet", "recording-delete": "Aufnahme gelöscht", "live-listen": "Mitgehört", "config-draft": "Entwurf gespeichert", "config-discard": "Entwurf verworfen", "config-publish": "Einrichtung veröffentlicht", "config-export": "Einrichtung heruntergeladen", code: "TOTP-Code", "sound-add": "Ansage hinzugefügt", "sound-edit": "Ansage umbenannt", "sound-delete": "Ansage gelöscht", "mail-save": "E-Mail eingestellt", "mail-test": "Testnachricht verschickt", "user-first": "Kerberos eingerichtet", "user-invite": "Benutzer eingeladen", "user-join": "Einladung angenommen", "user-role": "Rolle geändert", "user-remove": "Benutzer entfernt" };
   const STATES = { ok: "Verbunden", unregistered: "Nicht angemeldet", unreachable: "Fritzbox antwortet nicht", stopped: "Asterisk antwortet nicht" };
   const span = (sec) => sec < 60 ? `${sec} s` : sec < 3600 ? `${Math.floor(sec / 60)} min` : sec < 86400 ? `${Math.floor(sec / 3600)} h ${Math.floor(sec % 3600 / 60)} min` : `${Math.floor(sec / 86400)} d ${Math.floor(sec % 86400 / 3600)} h`;
   PAGES["/live/"] = livePage;

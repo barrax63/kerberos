@@ -35,7 +35,7 @@ AUDIT_EVENTS = {"login", "login-password", "login-totp", "login-locked", "logout
                 "lists-export", "recording-open", "recording-delete", "live-listen",
                 "config-draft", "config-discard", "config-publish", "config-export", "code",
                 "sound-add", "sound-edit", "sound-delete", "mail-save", "mail-test",
-                "user-invite", "user-join", "user-role", "user-remove"}
+                "user-first", "user-invite", "user-join", "user-role", "user-remove"}
 AUDIT_FIELDS = {"event", "success", "client", "user", "session", "agent", "file", "call", "removed", "added", "version", "target"}
 CONFIG_LOCK, REGISTER_SECONDS = threading.Lock(), 20
 COMMANDS = {
@@ -172,6 +172,8 @@ def users(request):
             benutzer.invite(name, request["role"], request["totp"], request["token"])
         elif action == "join":
             benutzer.accept(request["token"], request["password"])
+        elif action == "first":
+            benutzer.first(name, request["totp"], request["password"])
         elif action == "role":
             benutzer.change(name, request["role"])
         elif action == "remove":

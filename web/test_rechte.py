@@ -6,7 +6,7 @@ import os
 import threading
 import unittest
 
-os.environ.update(WEB_USER="chef", WEB_TOTP_SECRET="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", AGENT_SOCKET="/gibts/nicht")
+os.environ.update(WEB_USER="chef", WEB_PASSWORD_HASH="scrypt:16384:8:5:AAAA:AAAA", WEB_TOTP_SECRET="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", AGENT_SOCKET="/gibts/nicht")
 import server  # noqa: E402
 
 SECRET = os.environ["WEB_TOTP_SECRET"]

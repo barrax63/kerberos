@@ -74,22 +74,10 @@ chmod 600 .env
 
 ### 5. Fill in `.env`
 
-Create the login. The first command asks for a password with at least 15 characters and prints its hash, the second prints the secret for the authenticator app:
-
-```bash
-docker run --rm -it -v "$PWD/web:/app:ro" python:alpine python3 /app/server.py password
-docker run --rm -it -v "$PWD/web:/app:ro" python:alpine python3 /app/server.py totp
-```
-
 | Variable | Value |
 | --- | --- |
 | `TZ` | Time zone |
-| `WEB_USER` | User name for Kerberos |
-| `WEB_PASSWORD_HASH` | Output of the first command |
-| `WEB_TOTP_SECRET` | Output of the second command |
 | `CLOUDFLARED_TUNNEL_TOKEN` | Token of the tunnel |
-
-Everything except `TZ` and `WEB_USER` is required. Compose names the missing variable and does not start without it.
 
 ### 6. Firewall
 
@@ -109,6 +97,14 @@ docker compose build     # compiles Asterisk, takes a while the first time
 docker compose up -d
 docker compose ps        # all four services must become "healthy"
 ```
+
+Then create your login. The link for this is in the log, works once, and belongs to nobody else:
+
+```bash
+docker compose logs web | grep adresse/first | tail -1
+```
+
+Put your public hostname in front of it, open it in the browser, and choose user name, password and authenticator app.
 
 ### 8. Connect and check
 
@@ -216,11 +212,17 @@ Inviting somebody again resets password and second factor. Role changes and remo
 
 The Asterisk container sends the e-mail, always encrypted. If that fails, it tries again for one day, the panel shows the reason. With *Nachricht als Tondatei anhängen* the recording leaves your network and stays in the mailbox.
 
-### Kerberos password or second factor
+### Lost password or authenticator
 
-This applies to the user from `.env`.
+Another administrator can invite you again under *Verwaltung → Benutzer*. If you are the only one, remove your login on the server. After that a new setup link is in the log, all settings stay:
 
-Create a new value as in [step 5](#5-fill-in-env), replace it in `.env`, then run `docker compose up -d`. This logs out all devices.
+```bash
+docker compose exec -u asterisk:10001 asterisk python3 /usr/local/share/web-agent/benutzer.py remove <name>
+docker compose restart web
+docker compose logs web | grep adresse/first | tail -1
+```
+
+Installations with `WEB_PASSWORD_HASH` and `WEB_TOTP_SECRET` in `.env` keep that login. Delete `WEB_USER` and these two from `.env` and run `docker compose up -d` to switch to a login created in the browser.
 
 ### FRITZ!Box password or address
 
@@ -323,10 +325,11 @@ docker compose exec asterisk asterisk -rvvv                            # live co
 | Whitelist or blacklist has no effect | The log line `PFAD …` shows the number as Asterisk sees it. It must match the list entry |
 | "Asterisk hat die neue Einrichtung nicht übernommen" | `docker compose logs asterisk`. An old `extensions.conf` in the volume lacks the `#include` at the end, see [Which configuration wins?](#which-configuration-wins) |
 | Cloudflare error page 502 or 1033 | `docker compose ps`. 1033: `cloudflared` is not connected, check the token. 502: public hostname must point to `http://nginx:8080` |
-| "Es ist noch kein Zugang eingerichtet" | `docker compose logs web` names the invalid variable |
+| "Kerberos ist noch nicht eingerichtet" | Open the link from `docker compose logs web \| grep adresse/first \| tail -1` |
+| "Der Zugang in der .env ist unvollständig" | `docker compose logs web` names the invalid variable |
 | "Zu viele Versuche" | Wait, or lift the lock with `docker compose restart web` |
 | TOTP code is always wrong | The clocks of phone and host must agree: `timedatectl` |
-| Lost password or authenticator | Create new values, see [above](#kerberos-password-or-second-factor) |
+| Lost password or authenticator | See [above](#lost-password-or-authenticator) |
 | No internet | Calls and lists keep working, only Kerberos is unreachable |
 
 ## Uninstall

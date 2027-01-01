@@ -5,6 +5,7 @@ Wer eingeladen wird, legt sein Passwort selbst fest. Gespeichert sind nur scrypt
 TOTP-Geheimnis und der Hash der Einladung; lesen duerfen die Datei nur Asterisk und Kerberos.
 """
 import re
+import sys
 import time
 
 import anlage
@@ -59,6 +60,18 @@ def accept(token_hash, password):
     save({**users, name: entry})
 
 
+def administrators():
+    return [name for name, e in load().items() if e["role"] == "verwalter" and e["password"]]
+
+
+def first(name, totp, password):
+    """Der erste Verwalter bei der Einrichtung. Geht nur, solange es keinen gibt."""
+    entry = {"role": "verwalter", "password": password, "totp": totp, "invite": "", "until": 0}
+    if administrators() or not password or not name_ok(name) or not entry_ok(entry):
+        raise ValueError("schon eingerichtet oder ungueltige Angaben")
+    save({**load(), name: entry})
+
+
 def change(name, role):
     users = load()
     if role not in ROLES or name not in users:
@@ -70,3 +83,11 @@ def remove(name):
     users = load()
     del users[name]
     save(users)
+
+
+if __name__ == "__main__":
+    # Notausgang, wenn der einzige Verwalter Passwort oder Handy verloren hat: danach beginnt die Einrichtung neu
+    if len(sys.argv) != 3 or sys.argv[1] != "remove" or sys.argv[2] not in load():
+        sys.exit("Aufruf: benutzer.py remove <Name>\nVorhanden: " + (", ".join(load()) or "niemand"))
+    remove(sys.argv[2])
+    print(f"{sys.argv[2]} entfernt")
