@@ -47,14 +47,22 @@ Only the SIP transport. At the end it includes `kerberos/anschluesse.conf` with 
 
 ## Web UI ("Kerberos")
 
-Path of a request: Cloudflare edge (HTTPS) → `cloudflared` → `nginx` (limits, visitor address) → `web`. No host port is published.
+Path of a request: HTTPS in front → `nginx` (limits, visitor address) → `web`. In front is one of these, chosen with `COMPOSE_FILE`:
+
+| | In front of nginx | Published port | Visitor's address from |
+| --- | --- | --- | --- |
+| `docker-compose.yml` alone | Cloudflare edge → `cloudflared` | none | `CF-Connecting-IP` |
+| with `docker-compose.lan.yml` | `caddy`, own certificate | 443, IPv4 | `X-Forwarded-For` |
+| with `docker-compose.proxy.yml` | your proxy | 8080 on 127.0.0.1 | `X-Forwarded-For` |
+
+Only the header of the chosen way counts (`nginx/visitor/`). Otherwise visitors could make up an address and get around the login lock.
 
 Setup: [README, New installation](../README.md#new-installation).
 
 What protects the UI:
 
 - The `web` container runs unprivileged and read-only without capabilities or internet access. It cannot read the passwords of the lines, change files or reach the Asterisk console. Changes go through `agent.py` in the Asterisk container, which accepts only a few fixed, validated requests on a socket.
-- `cloudflared` reaches nginx only, neither `web` nor any secrets of the other services.
+- `cloudflared` or `caddy` reach nginx only, neither `web` nor any secrets of the other services.
 - nginx limits requests, connections, sizes and methods per visitor.
 
 Authentication, authorization and accounting follow OWASP ASVS / Cheat Sheets and NIST SP 800-63B-4 (AAL2):

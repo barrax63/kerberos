@@ -7,7 +7,8 @@ on:
     paths: &paths
       - Dockerfile
       - docker-entrypoint.sh
-      - docker-compose.yml
+      - docker-compose*.yml
+      - caddy/**
       - config/**
       - data/**
       - nginx/**
@@ -65,6 +66,12 @@ jobs:
             if [ -n "$link" ] && docker compose exec -T asterisk asterisk -rx "core show version"; then break; fi
           done
           docker compose exec -T -e LINK="$link" web python3 - < .github/smoke.py
+      - name: Home network instead of Cloudflare
+        run: |
+          printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml\nKERBEROS_ADDRESS=localhost\nKERBEROS_PORT=8443\n' > .env
+          docker compose up -d --no-build --wait
+          docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt root.crt
+          curl --fail --silent --show-error --cacert root.crt https://localhost:8443/login | grep Kerberos
       - name: Logs
         if: failure()
         run: docker compose ps -a; docker compose logs --tail 200

@@ -1,0 +1,15 @@
+# Kerberos behind your own reverse proxy on this host, without Cloudflare. In .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml
+# The proxy has to speak HTTPS to the browser, and pass on Host and X-Forwarded-For.
+
+services:
+  # Not started in this mode
+  cloudflared:
+    profiles: ['cloudflare']
+
+  nginx:
+    # Plain HTTP, so only for programs on this host
+    ports:
+      - "127.0.0.1:${KERBEROS_PORT:-8080}:8080/tcp"
+    volumes:
+      - ./nginx/visitor/proxy.conf:/etc/nginx/visitor.conf:ro
