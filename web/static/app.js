@@ -559,7 +559,7 @@
     }
     const roleDialog = (user) => dialog(tr`Rolle von ${user.name}`, [roleField(user.role), codeField()], async (form) => { await act("role", { ...Object.fromEntries(form), name: user.name }); toast(tr`Rolle geändert`); });
     const removeDialog = (user) => dialog(tr`${user.name} entfernen?`, [h("p", {}, tr`Der Zugang endet sofort, auch auf angemeldeten Geräten.`), codeField()], async (form) => { await act("remove", { code: form.get("code"), name: user.name }); toast(tr`${user.name} entfernt`); }, { label: tr`Entfernen`, danger: true });
-    const peoplePanel = () => h("section", { class: "panel", "data-right": "users" }, h("header", {}, h("h2", {}, tr`Benutzer`), iconButton("plus", tr`Benutzer einladen`, () => inviteDialog())), h("ul", { class: "rows items" }, people.users.map((u) => h("li", {},
+    const peoplePanel = () => h("section", { class: "panel", "data-right": "users" }, h("header", {}, h("h2", {}, tr`Benutzer und Rollen`), iconButton("plus", tr`Benutzer einladen`, () => inviteDialog())), h("ul", { class: "rows items" }, people.users.map((u) => h("li", {},
       h("div", { class: "who" }, h("strong", {}, u.name), h("span", {}, `${people.roles[u.role]}${u.fixed ? tr`, aus der .env` : u.state === "active" ? "" : u.state === "invited" ? tr`, eingeladen` : tr`, Einladung abgelaufen`}`)),
       u.fixed || u.name === state?.me.name ? null : h("div", { class: "tools" }, iconButton("edit", tr`Rolle ändern`, () => roleDialog(u)), iconButton("undo", tr`Neu einladen, Passwort zurücksetzen`, () => inviteDialog(u)), iconButton("trash", tr`Entfernen`, () => removeDialog(u), "delete"))))));
     function history(d) {

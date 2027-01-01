@@ -108,6 +108,19 @@ class Users(unittest.TestCase):
         setup.renew()
         self.assertFalse({setup.token, setup.secret} & set(old))
 
+    def test_lock_does_not_reveal_names(self):
+        sessions = server.Sessions()
+        for n in range(server.ACCOUNT_AFTER + 5):
+            for name in ("chef", "?niemand"):
+                sessions.record(f"198.51.{n}.{len(name)}", False, name)
+        self.assertEqual(sessions.wait("203.0.113.1", "chef") > 0, sessions.wait("203.0.113.1", "?niemand") > 0)
+        self.assertEqual(sessions.wait("203.0.113.1", "?andere"), 0)
+        self.assertEqual(sessions.wait("203.0.113.1"), 0)  # Einladung und Einrichtung bleiben erreichbar
+        for n in range(5100):
+            sessions.record("203.0.113.9", False, f"?{n}")
+        self.assertLess(len(sessions.account), 5001)
+        self.assertGreater(sessions.wait("203.0.113.1", "chef"), 0)
+
     def test_half_filled_env_locks(self):
         with mock.patch.multiple(server, PASSWORD_HASH="change-me", TOTP="CHANGEME", USER="admin"):
             self.assertEqual(server.owner_from_env(), (None, ["WEB_PASSWORD_HASH", "WEB_TOTP_SECRET"]))
