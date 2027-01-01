@@ -114,9 +114,10 @@ services:
       - /tmp:noexec,nosuid,nodev,size=16m
     environment:
       - TZ=${TZ:-Europe/Berlin}
-      - WEB_USER=${WEB_USER:-admin}
-      - WEB_PASSWORD_HASH=${WEB_PASSWORD_HASH:?WEB_PASSWORD_HASH must be set in .env}
-      - WEB_TOTP_SECRET=${WEB_TOTP_SECRET:?WEB_TOTP_SECRET must be set in .env}
+      # Only from older installations. Without them the first start prints a setup link to the log
+      - WEB_USER=${WEB_USER:-}
+      - WEB_PASSWORD_HASH=${WEB_PASSWORD_HASH:-}
+      - WEB_TOTP_SECRET=${WEB_TOTP_SECRET:-}
     # Read-only: every change goes through the helper socket
     volumes:
       - asterisk_config:/etc/asterisk:ro

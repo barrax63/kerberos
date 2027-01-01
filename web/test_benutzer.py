@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest import mock
 
-os.environ.update(WEB_USER="chef", WEB_TOTP_SECRET="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", AGENT_SOCKET="/gibts/nicht")
+os.environ.update(WEB_USER="chef", WEB_PASSWORD_HASH="scrypt:16384:8:5:AAAA:AAAA", WEB_TOTP_SECRET="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", AGENT_SOCKET="/gibts/nicht")
 import anlage  # noqa: E402
 import benutzer  # noqa: E402
 import server  # noqa: E402
@@ -21,7 +21,7 @@ class Users(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        for target, name, value in ((anlage, "FOLDER", folder.name), (server, "READY", True)):
+        for target, name, value in ((anlage, "FOLDER", folder.name), (server, "BROKEN", [])):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -87,6 +87,32 @@ class Users(unittest.TestCase):
             server.change_user("role", {"name": "zweiter", "role": "ansicht"}, owner, code)
             code.assert_called_once()
             self.assertIsNone(server.SESSIONS.valid(token))
+
+    def test_setup_only_without_administrator(self):
+        setup = server.Setup()
+        self.assertFalse(setup.fits(setup.token))  # der Verwalter aus der .env reicht
+        with mock.patch.object(server, "OWNER", None):
+            self.assertTrue(setup.fits(setup.token))
+            for wrong in ("", setup.token[:-1], setup.token + "x", "ä"):
+                self.assertFalse(setup.fits(wrong))
+            with mock.patch.object(server, "BROKEN", ["WEB_TOTP_SECRET"]):
+                self.assertFalse(setup.open())  # halb ausgefuellte .env oeffnet nichts
+            self.join("oma")
+            self.assertTrue(setup.open())  # nur Ansicht
+            benutzer.first("chefin", TOTP, HASH)
+            self.assertFalse(setup.fits(setup.token))
+        self.assertEqual(self.accounts.get("chefin").rights, server.ROLES["verwalter"])
+        with self.assertRaises(ValueError):
+            benutzer.first("zweite", TOTP, HASH)
+        old = setup.token, setup.secret
+        setup.renew()
+        self.assertFalse({setup.token, setup.secret} & set(old))
+
+    def test_half_filled_env_locks(self):
+        with mock.patch.multiple(server, PASSWORD_HASH="change-me", TOTP="CHANGEME", USER="admin"):
+            self.assertEqual(server.owner_from_env(), (None, ["WEB_PASSWORD_HASH", "WEB_TOTP_SECRET"]))
+        with mock.patch.multiple(server, PASSWORD_HASH="", TOTP="", USER=""):
+            self.assertEqual(server.owner_from_env(), (None, []))
 
     def test_list_shows_no_secrets(self):
         self.join()

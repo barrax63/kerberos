@@ -4,13 +4,11 @@
 
 Laeuft im Container "web" hinter nginx, nginx liefert auch die Tondateien aus.
 Nur Python-Standardbibliothek. Laeuft als eigener Benutzer ohne Rechte an
-Asterisk, siehe agent.py. Umgebung: WEB_USER, WEB_PASSWORD_HASH, WEB_TOTP_SECRET.
-Fehlt etwas davon, startet die Oberflaeche, laesst aber niemanden hinein.
+Asterisk, siehe agent.py. Ohne Verwalter beginnt die Ersteinrichtung, siehe Setup.
 """
 import base64
 import csv
 import functools
-import getpass
 import hashlib
 import hmac
 import ipaddress
@@ -694,6 +692,7 @@ def state(account):
         "calls": calls() if "calls" in may else [],
         "status": MONITOR.current(),
         "recordings": recordings()[:MAX_ROWS] if "recordings" in may else [],
+        "ready": bool(current and current["config"]["lines"]),
         "lines": {line["id"]: line["name"] for line in current["config"]["lines"] if line["name"]} if current else {},
         **(flow_facts(current["config"]) if current else {"flows": {}, "ways": {}}),
     }
@@ -889,14 +888,14 @@ class Account:
 
 
 class Accounts(dict):
-    """Fest: der Benutzer aus der .env. Dazu die eingeladenen, neu gelesen sobald sich die Datei aendert."""
+    """Fest: der Benutzer aus der .env, falls es ihn gibt. Dazu die anderen, neu gelesen sobald sich die Datei aendert."""
     def __init__(self, fixed):
         super().__init__(fixed)
         self.lock, self.seen, self.others = threading.Lock(), None, {}
 
     def get(self, name, default=None):
         found = super().get(name)
-        if found or not READY or name is None:
+        if found or BROKEN or name is None:
             return found or default
         try:
             stamp = os.stat(anlage.path(benutzer.FILE)).st_mtime_ns
@@ -916,9 +915,47 @@ class Accounts(dict):
         return self.get(name) is not None
 
 
-OWNER = Account(USER, PASSWORD_HASH, TOTP, "verwalter")
-READY = bool(USER and OWNER.first.parts and len(OWNER.second.key) >= 16)
-ACCOUNTS = Accounts({OWNER.name: OWNER} if READY else {})
+def owner_from_env():
+    """Der Benutzer aus der .env: (Konto, was daran falsch ist). Beides leer, wenn dort nichts steht."""
+    if not PASSWORD_HASH and not TOTP:
+        return None, []
+    account = Account(USER, PASSWORD_HASH, TOTP, "verwalter")
+    wrong = [name for name, fine in (("WEB_USER", USER), ("WEB_PASSWORD_HASH", account.first.parts), ("WEB_TOTP_SECRET", len(account.second.key) >= 16)) if not fine]
+    return None if wrong else account, wrong
+
+
+# BROKEN: halb ausgefuellte .env. Dann kommt niemand hinein, auch die Einrichtung beginnt nicht
+OWNER, BROKEN = owner_from_env()
+ACCOUNTS = Accounts({OWNER.name: OWNER} if OWNER else {})
+NOBODY = Password(Password.create(secrets.token_urlsafe(16)))  # unbekannte Namen rechnen genauso lange wie bekannte
+
+
+class Setup:
+    """Ersteinrichtung: Solange es keinen Verwalter gibt, legt ein einmaliger Link den ersten an.
+    Er steht nur im Container-Log, damit auf einer oeffentlich erreichbaren Anlage kein Fremder schneller ist."""
+    def __init__(self):
+        self.lock, self.told = threading.Lock(), False
+        self.renew()
+
+    def renew(self):
+        self.token, self.secret, self.told = secrets.token_urlsafe(32), base64.b32encode(secrets.token_bytes(20)).decode(), False
+
+    @staticmethod
+    def open():
+        return not OWNER and not BROKEN and not benutzer.administrators()
+
+    def tell(self):
+        with self.lock:
+            if not self.told:
+                self.told = True
+                print(f"\n  Kerberos ist noch nicht eingerichtet. Diesen Link im Browser oeffnen, mit deiner Adresse davor:\n\n"
+                      f"    https://deine-adresse/first/{self.token}\n\n  Er funktioniert einmal.\n", file=sys.stderr, flush=True)
+
+    def fits(self, token):
+        return self.open() and hmac.compare_digest(token.encode(), self.token.encode())
+
+
+SETUP = Setup()
 
 
 def document(title, body, script=False):
@@ -930,8 +967,8 @@ def document(title, body, script=False):
 
 
 def login_page(error="", user="", code=False):
-    if not READY:
-        error = "Es ist noch kein Zugang eingerichtet. Was fehlt, steht im Container-Log."
+    if BROKEN:
+        error = "Der Zugang in der .env ist unvollständig. Was fehlt, steht im Container-Log."
     e = lambda v: html.escape(v, quote=True)
     note = f'<p class="login-error" role="alert">{e(error)}</p>' if error else ""
     focus_user, focus_password = ("", " autofocus") if user else (" autofocus", "")
@@ -947,20 +984,28 @@ def login_page(error="", user="", code=False):
 <form method="post" action="/login">{fields}</form></main></body>""")
 
 
-def invite_page(token, name="", secret="", error="", status=""):
+def welcome_page():
+    return document("Kerberos einrichten", f"""<body class="login invite"><main><img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72">
+<h1>Kerberos ist noch nicht eingerichtet</h1><p>Der Link zur Einrichtung steht im Log des Containers. So findest du ihn auf deinem Server:</p>
+<p class="secret">docker compose logs web | grep adresse/first | tail -1</p><p>Setze die Adresse dieser Seite davor und öffne ihn hier im Browser.</p></main></body>""")
+
+
+def invite_page(token, name="", secret="", error="", status="", first=False):
     e = lambda v: html.escape(v, quote=True)
     note = f'<p class="login-error" role="alert">{e(error)}</p>' if error else ""
     if not name:
         return document("Einladung · Kerberos", f"""<body class="login"><main><img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72">
 <h1>{"Zugang eingerichtet" if status else "Einladung ungültig"}</h1><p>{e(status) or "Sie ist abgelaufen oder wurde schon benutzt. Bitte lass dir eine neue schicken."}</p>
 <p><a href="/login">Zur Anmeldung</a></p></main></body>""")
-    link = f"otpauth://totp/Kerberos:{quote(name)}?secret={secret}&issuer=Kerberos"
+    link = f"otpauth://totp/Kerberos{'' if first else ':' + quote(name)}?secret={secret}&issuer=Kerberos"
     shown = " ".join(secret[i:i + 4] for i in range(0, len(secret), 4))
+    who = f"""<label>Benutzername<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="2" maxlength="32" required value="{e(name.strip())}" autofocus></label>""" if first else \
+        f"""<input type="hidden" name="username" autocomplete="username" value="{e(name)}">"""
     return document("Einladung · Kerberos", f"""<body class="login invite"><main><img src="/static/icon.svg?v={VERSION}" alt="" width="72" height="72">
-<h1>Willkommen, {e(name)}</h1>{note}<form method="post" action="/invite/{e(token)}">
-<p>1. Lege ein Passwort mit mindestens {MIN_PASSWORD} Zeichen fest. Gut sind mehrere zufällige Wörter.</p>
-<input type="hidden" name="username" autocomplete="username" value="{e(name)}">
-<label>Passwort<input name="password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" maxlength="200" required autofocus></label>
+<h1>{"Kerberos einrichten" if first else "Willkommen, " + e(name)}</h1>{note}<form method="post" action="/{"first" if first else "invite"}/{e(token)}">
+<p>1. Lege {"einen Benutzernamen und " if first else ""}ein Passwort mit mindestens {MIN_PASSWORD} Zeichen fest. Gut sind mehrere zufällige Wörter.</p>
+{who}
+<label>Passwort<input name="password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" maxlength="200" required{"" if first else " autofocus"}></label>
 <label>Passwort wiederholen<input name="again" type="password" autocomplete="new-password" maxlength="200" required></label>
 <p>2. Füge Kerberos zu deiner Authenticator-App hinzu: am Handy <a href="{e(link)}">hier tippen</a>, sonst diesen Schlüssel von Hand eingeben (zeitbasiert, 6 Stellen):</p>
 <p class="secret">{e(shown)}</p>
@@ -972,7 +1017,7 @@ def user_list():
     now = time.time()
     others = [{"name": name, "role": e["role"], "state": "aktiv" if e["password"] else "eingeladen" if e["until"] > now else "abgelaufen", "until": e["until"], "fixed": False}
               for name, e in sorted(benutzer.load().items(), key=lambda item: item[0].casefold())]
-    return {"users": [{"name": OWNER.name, "role": "verwalter", "state": "aktiv", "until": 0, "fixed": True}, *others], "roles": benutzer.ROLES}
+    return {"users": [*([{"name": OWNER.name, "role": "verwalter", "state": "aktiv", "until": 0, "fixed": True}] if OWNER else []), *others], "roles": benutzer.ROLES}
 
 
 def change_user(action, form, account, confirm):
@@ -981,7 +1026,7 @@ def change_user(action, form, account, confirm):
     known = benutzer.load()
     if action != "remove" and role not in benutzer.ROLES:
         raise UserError("Bitte eine Rolle wählen.")
-    if name.casefold() == OWNER.name.casefold():
+    if OWNER and name.casefold() == OWNER.name.casefold():
         raise UserError("Dieser Benutzer steht in der .env und lässt sich hier nicht ändern.")
     if action == "invite":
         if not benutzer.name_ok(name):
@@ -1165,6 +1210,15 @@ class Handler(BaseHTTPRequestHandler):
             if not asset:
                 return self.reply(404, "Nicht gefunden")
             return self.reply(200, *asset, Cache_Control="public, max-age=31536000, immutable")
+        if SETUP.open():
+            if path.startswith("/first/") and SETUP.fits(path[len("/first/"):]):
+                return self.reply(200, invite_page(SETUP.token, " ", SETUP.secret, first=True))
+            if path.startswith("/api/"):
+                return self.json(401, {"error": "Bitte neu anmelden"})
+            SETUP.tell()
+            return self.reply(200 if path in ("/", "/login") else 404, welcome_page())
+        if path.startswith("/first/"):
+            return self.reply(302, Location="/login")
         if path.startswith("/invite/"):
             token = path[len("/invite/"):]
             name = benutzer.invited(hashlib.sha256(token.encode()).hexdigest())
@@ -1253,6 +1307,8 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin is not None and urlsplit(origin).netloc != self.headers.get("Host"):
             return self.reply(403, "Anfrage von einer fremden Seite")
+        if self.path.startswith("/first/"):
+            return self.first(self.path[len("/first/"):], parse_qs(body))
         if self.path == "/login":
             return self.login(parse_qs(body))
         if self.path.startswith("/invite/"):
@@ -1338,6 +1394,36 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(500, {"error": "Speichern fehlgeschlagen, siehe Container-Log."})
         self.json(200, state(account))
 
+    @staticmethod
+    def credentials_problem(client, secret, password, again, code):
+        error = password_problem(password) or ("Die Passwörter sind verschieden." if password != again else "")
+        if not error and Totp(secret).step(re.sub(r"\s", "", code)) is None:
+            SESSIONS.record(client, False)
+            error = "Der TOTP-Code stimmt nicht. Ist der Schlüssel in der App eingetragen und die Uhr des Handys richtig?"
+        return error
+
+    def first(self, token, form):
+        """Ersteinrichtung: legt den ersten Verwalter an."""
+        name, password, again, code = (form.get(k, [""])[0].strip(" " if k == "username" else "") for k in ("username", "password", "again", "code"))
+        client = self.client()
+        if not SETUP.fits(token):
+            return self.reply(404, missing_page())
+        page = lambda status, error: self.reply(status, invite_page(SETUP.token, name or " ", SETUP.secret, error, first=True))
+        if SESSIONS.wait(client):
+            return page(429, "Zu viele Versuche. Bitte eine Minute warten.")
+        error = "" if benutzer.name_ok(name) else "Der Benutzername darf nur aus 2 bis 32 Buchstaben, Ziffern, Punkt, Binde- und Unterstrich bestehen."
+        error = error or self.credentials_problem(client, SETUP.secret, password, again, code)
+        if error:
+            return page(400, error)
+        try:
+            agent(users="first", name=name, totp=SETUP.secret, password=Password.create(password))
+        except OSError as err:
+            print(f"web-ui: Einrichtung nicht gespeichert: {err}", file=sys.stderr, flush=True)
+            return page(500, "Speichern fehlgeschlagen. Läuft der Asterisk-Container schon?")
+        SETUP.renew()  # Link und Schluessel gelten kein zweites Mal
+        self.try_audit("user-first", target=name)
+        self.reply(200, invite_page("", status="Du kannst dich jetzt anmelden. Nimm dafür den nächsten Code aus der App."))
+
     def join(self, token, form):
         """Eingeladener Benutzer legt Passwort und zweiten Faktor fest."""
         password, again, code = (form.get(k, [""])[0] for k in ("password", "again", "code"))
@@ -1348,10 +1434,7 @@ class Handler(BaseHTTPRequestHandler):
         secret = benutzer.load()[name]["totp"]
         if SESSIONS.wait(client):
             return self.reply(429, invite_page(token, name, secret, "Zu viele Versuche. Bitte eine Minute warten."))
-        error = password_problem(password) or ("Die Passwörter sind verschieden." if password != again else "")
-        if not error and Totp(secret).step(re.sub(r"\s", "", code)) is None:
-            SESSIONS.record(client, False)
-            error = "Der TOTP-Code stimmt nicht. Ist der Schlüssel in der App eingetragen und die Uhr des Handys richtig?"
+        error = self.credentials_problem(client, secret, password, again, code)
         if error:
             return self.reply(400, invite_page(token, name, secret, error))
         try:
@@ -1366,7 +1449,7 @@ class Handler(BaseHTTPRequestHandler):
         user, password, code = (form.get(k, [""])[0] for k in ("user", "password", "code"))
         second = "code" in form
         client = self.client()
-        if not READY:
+        if BROKEN:
             return self.reply(503, login_page())
         target = (SESSIONS.awaits_code(self.token("login")) or "") if second else user if user in ACCOUNTS else ""
         wait = SESSIONS.wait(client, target)
@@ -1377,7 +1460,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.confirm(client, re.sub(r"\s", "", code))
         # Immer beides pruefen, damit die Antwortzeit nicht verraet, was falsch war
         account = ACCOUNTS.get(user)
-        right = (account or OWNER).first.check(password)
+        right = (account.first if account else NOBODY).check(password)
         if not account or not right:
             SESSIONS.record(client, False, target)
             self.try_audit("login-password", False)
@@ -1418,13 +1501,6 @@ class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
             super().handle_error(request, client_address)
 
 
-def setup_totp():
-    """python3 server.py totp: neues Geheimnis fuer eine Authenticator-App."""
-    secret = base64.b32encode(secrets.token_bytes(20)).decode()
-    print(f"In die .env eintragen:\nWEB_TOTP_SECRET={secret}\n\nIn der Authenticator-App von Hand eingeben (zeitbasiert, 6 Stellen):\n{secret}\n\n"
-          f"Oder als Link:\notpauth://totp/Kerberos?secret={secret}&issuer=Kerberos")
-
-
 def password_problem(password):
     """Warum ein Passwort nicht taugt, sonst leer."""
     lowered = password.lower()
@@ -1437,25 +1513,11 @@ def password_problem(password):
     return ""
 
 
-def setup_password():
-    """python3 server.py password: Hash fuer die .env, das Passwort selbst wird nirgends gespeichert."""
-    first = getpass.getpass("Neues Passwort: ")
-    if password_problem(first):
-        return password_problem(first)
-    if getpass.getpass("Noch einmal: ") != first:
-        return "Die Eingaben sind verschieden."
-    print(f"\nIn die .env eintragen:\nWEB_PASSWORD_HASH={Password.create(first)}")
-    return 0
-
-
 if __name__ == "__main__":
-    if sys.argv[1:] == ["password"]:
-        sys.exit(setup_password())
-    if sys.argv[1:] == ["totp"]:
-        sys.exit(setup_totp())
-    for name, fine in (("WEB_USER", USER), ("WEB_PASSWORD_HASH", OWNER.first.parts), ("WEB_TOTP_SECRET", len(OWNER.second.key) >= 16)):
-        if not fine:
-            print(f"web-ui: {name} fehlt oder ist ungueltig, Anmeldung gesperrt", file=sys.stderr, flush=True)
+    for name in BROKEN:
+        print(f"web-ui: {name} fehlt oder ist ungueltig, Anmeldung gesperrt", file=sys.stderr, flush=True)
+    if SETUP.open():
+        SETUP.tell()
     with Server(("", PORT), Handler) as server:
         MONITOR.start()
         print("web-ui: bereit", file=sys.stderr, flush=True)
