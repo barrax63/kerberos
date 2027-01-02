@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """python3 -m unittest discover web"""
+import copy
 import os
 import smtplib
 import tempfile
@@ -99,6 +100,66 @@ class Mail(unittest.TestCase):
         post.turn()
         self.assertEqual([m["Subject"] for m in self.sent], ["Voicemail von 030444444"])
         self.assertEqual([a.get_content_type() for a in self.sent[0].iter_attachments()], ["audio/wav"])
+
+    def hotline(self, number, age, flow="hotline", seconds=5, call=True):
+        os.rename(os.path.join(post.RECORDINGS, self.record(number, age, seconds, call=False)), os.path.join(post.RECORDINGS, f"{number}-20270101-120000.wav16"))
+        if call:
+            with open(post.CALLS, "a") as f:
+                f.write(f"{int(time.time() - age) - seconds},blacklist,+{number},{seconds},,,18.5,(g722),,0/1/0/1/0/0,1,{flow},\n")
+
+    def flows(self):
+        config, told = copy.deepcopy(anlage.DEFAULT), {"type": "say", "sounds": ["record-warning"]}
+        for name, steps in (("hotline", [told, {"type": "record"}]), ("band", [told, {"type": "record"}, {"type": "voicemail", "seconds": 60}])):
+            config["flows"].append({"id": name, "name": name, "limit": 0, "end": [], "steps": steps})
+        os.mkdir(os.path.join(anlage.FOLDER, "versionen"))
+        anlage.store(anlage.entry(config, "", "", version=1))
+
+    def test_recordings_from_the_hotline(self):
+        self.flows()
+        self.start(hotline=True, attach=True)
+        post.remember(hotline=time.time() - 300)
+        self.hotline("4930111111", 400)  # von davor
+        self.hotline("4930222222", 90, flow="direkt")  # ein Gespraech
+        self.hotline("4930333333", 80, flow="hotline+direkt")
+        self.hotline("4930444444", 70, flow="band")
+        self.hotline("4930555555", 60, flow="weg")  # Ablauf geloescht
+        self.hotline("4930666666", 50, flow="abweisen+hotline")
+        self.record("4930777777", 40)
+        post.turn()
+        self.assertEqual([m["Subject"] for m in self.sent], ["Hotline: Aufnahme von 030666666", "Voicemail von 030777777"])
+        self.assertIn("Neue Aufnahme aus der Hotline von 030666666", self.sent[0].get_body().get_content())
+        self.assertEqual([next(m.iter_attachments()).get_filename() for m in self.sent], ["aufnahme.wav", "nachricht.wav"])
+        post.turn()
+        self.assertEqual(len(self.sent), 2)
+
+    def test_hotline_only_when_chosen_and_call_is_over(self):
+        self.flows()
+        self.start()
+        self.hotline("4930111111", 60)
+        post.turn()
+        self.assertEqual(self.sent, [])
+        post.save({**GOOD, "hotline": True}, "")  # aeltere Aufnahmen kommen nicht nach
+        post.turn()
+        self.assertEqual(self.sent, [])
+        post.remember(hotline=time.time() - 50)
+        self.hotline("4930222222", 20, call=False)
+        post.turn()
+        self.assertEqual(self.sent, [])  # der Anruf steht noch nicht im Protokoll
+        self.hotline("4930222222", 20)
+        post.turn()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_long_recordings_are_not_attached(self):
+        self.start(attach=True)
+        self.record("4930111111", 20)
+        with mock.patch.object(post, "MAX_ATTACHMENT", 1000):
+            post.turn()
+        self.assertEqual(list(self.sent[0].iter_attachments()), [])
+        self.assertIn("Zu lang für einen Anhang.", self.sent[0].get_content())
+
+    def test_settings_from_before(self):
+        anlage.write(anlage.path(post.SETTINGS), anlage.dump({k: v for k, v in GOOD.items() if k != "hotline"}))
+        self.assertEqual(post.settings(), GOOD)
 
     def test_old_messages_are_not_sent_when_switched_on(self):
         self.record("4930111111", 60)
