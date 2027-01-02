@@ -277,7 +277,7 @@ In Kerberos, under *Call lists* or directly from the call log. Changes apply fro
 | Role | |
 | --- | --- |
 | Administrator | everything |
-| Operator | calls, recordings and the lists |
+| Operator | calls, recordings, the lists and the switches |
 | Viewer | calls only |
 
 Inviting somebody again resets password and second factor. Role changes and removal end all sessions of that user at once.
@@ -324,7 +324,21 @@ If you only want Asterisk to answer more numbers and do not need to tell them ap
 
 In Kerberos under *Setup → Who gets what*. For the whitelist, the blacklist and everyone else you choose a call flow: straight through, waiting queue, hotline or voicemail. *Rule for one number* sets this separately for one phone number, all others follow the common rule.
 
-*Times* defines times of day such as "Night, 22:00 to 07:00", each with its own choice of flows. A time that passes midnight belongs to the day on which it starts. If two times overlap, the upper one counts. The time zone is `TZ` in `.env`.
+*Times* defines when something else applies, each with its own choice of flows. There are three kinds:
+
+| Kind | Example |
+| --- | --- |
+| Every week | "Night, 22:00 to 07:00". A time that passes midnight belongs to the day on which it starts |
+| On certain days | "Holidays, 24 to 26 December 2027". Applies around the clock, for up to 40 periods |
+| By hand, with a switch | "On vacation". See below |
+
+If two times overlap, the upper one counts. New switches go to the top, followed by certain days. The time zone is `TZ` in `.env`.
+
+### Switches
+
+Once published, a switch is on the overview. Turn it on for an hour, until midnight, until a point in time or until you turn it off. It applies from the next call on, even while somebody is on the phone, and needs neither publishing nor a TOTP code. Administrators and operators can use it. While one is on, every page says so, and the security log notes who changed it. A restart does not change a switch.
+
+Use it like any other time: under *Who gets what*, or in the block *Switch* by time of day.
 
 The **voicemail** plays an announcement and a tone, then records until the caller hangs up, presses # or is silent for 8 seconds. Messages are in the call log and under *Recordings*.
 

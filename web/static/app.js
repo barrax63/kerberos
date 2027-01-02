@@ -36,7 +36,7 @@
   const VIEWS = { "/": [tr`Übersicht`, "home"], "/live/": ["Live", "live"], "/calls/": [tr`Anrufe`, "calls"], "/lists/": [tr`Anruflisten`, "lists"], "/recordings/": [tr`Aufnahmen`, "mic"], "/sounds/": [tr`Ansagen`, "sound"], "/setup/": [tr`Einrichtung`, "setup"], "/admin/": [tr`Verwaltung`, "admin"] };
   // Recht, das eine Seite verlangt. Der Server prueft es selbst, hier geht es nur um die Anzeige
   const NEEDS = { "/live/": "calls", "/calls/": "calls", "/recordings/": "recordings", "/setup/": "config", "/sounds/": "config", "/admin/": "admin" };
-  const ALL_RIGHTS = ["calls", "lists", "recordings", "delete", "admin", "config", "publish", "users"];
+  const ALL_RIGHTS = ["calls", "lists", "recordings", "delete", "admin", "config", "publish", "switch", "users"];
 
   let fresh = new Set(), state = null, seen = "", update = () => {}, follow = () => {}, leave = () => {}, firstLoad = null, tag = "", query = "", filter = "", line = "", shown = 50;
 
@@ -118,10 +118,37 @@
     fresh = new Set(before ? data.calls.filter((c) => !before.has(c.id)).map((c) => c.id) : []);
     for (const right of ALL_RIGHTS) document.body.classList.toggle(`no-${right}`, !data.me.rights.includes(right));
     logout.title = tr`Angemeldet als ${data.me.name}`;
-    seen = now; state = data; update();
+    seen = now; state = data; notice(); update();
   }
   async function refresh() {
     try { accept(await request(state && tag ? `/api/state?have=${tag}` : "/api/state")); } catch (err) { offline.textContent = tr`${err.message}. Die Anzeige ist möglicherweise veraltet.`; offline.hidden = false; }
+  }
+  // ---- Schalter: gelten sofort, ohne Veroeffentlichen ----
+  const FOREVER = 9999999999;
+  function untilText(until) {
+    if (until >= FOREVER) return tr`bis auf Widerruf`;
+    const end = new Date(until * 1000);
+    return daysAgo(end) === 0 ? tr`bis ${time(end)} Uhr` : tr`bis ${end.toLocaleDateString(LOCALE, { weekday: "short", day: "2-digit", month: "2-digit" })}, ${time(end)} Uhr`;
+  }
+  async function setSwitch(entry, until) {
+    accept(await request("/api/switch", { id: entry.id, until }));
+    toast(until ? tr`„${entry.name}“ ist an, ${untilText(until)}` : tr`„${entry.name}“ ist aus`);
+  }
+  function switchDialog(entry) {
+    const pad = (n) => String(n).padStart(2, "0"), soon = new Date(Date.now() + 2 * 3600e3);
+    const at = h("input", { type: "datetime-local", name: "at", "aria-label": tr`Zeitpunkt`, value: `${soon.getFullYear()}-${pad(soon.getMonth() + 1)}-${pad(soon.getDate())}T${pad(soon.getHours())}:00` });
+    const box = h("label", { hidden: true }, tr`Zeitpunkt`, at);
+    dialog(tr`„${entry.name}“ einschalten`, [
+      h("label", {}, tr`Wie lange`, h("select", { name: "span", onchange: (e) => { box.hidden = e.target.value !== "at"; at.required = !box.hidden; } },
+        [["1", tr`1 Stunde`], ["day", tr`Bis Mitternacht`], ["at", tr`Bis zu einem Zeitpunkt`], ["forever", tr`Bis auf Widerruf`]].map(([value, text]) => h("option", { value }, text)))), box,
+      h("p", { class: "dim" }, tr`Gilt ab dem nächsten Anruf.`),
+    ], (form) => setSwitch(entry, { 1: () => Math.ceil(Date.now() / 1000) + 3600, day: () => new Date().setHours(24, 0, 0, 0) / 1000, at: () => Math.floor(new Date(form.get("at")) / 1000), forever: () => FOREVER }[form.get("span")]()), { label: tr`Einschalten` });
+  }
+  // Ein vergessener Schalter soll auf jeder Seite auffallen
+  function notice() {
+    const on = (state?.switches || []).filter((s) => s.until);
+    switched.hidden = !on.length || location.pathname === "/";
+    switched.replaceChildren(tr`Eingeschaltet: `, h("a", { href: "/" }, on.map((s) => `${s.name} ${untilText(s.until)}`).join(", ")));
   }
   async function saveEntry(entry, message, undo) {
     accept(await request("/api/lists", { action: "save", ...entry }));
@@ -281,15 +308,19 @@
   // ---- Seiten: Kopf einmal bauen, danach nur den Inhalt erneuern ----
   const PAGES = {
     "/"(root) {
-      const status = h("div", { class: "status" }), list = h("div");
+      const status = h("div", { class: "status" }), list = h("div"), switches = h("section", { class: "panel", hidden: true });
       const start = h("section", { class: "panel start", hidden: true, "data-right": "config" }, h("header", {}, h("h2", {}, tr`Erste Schritte`)), h("ol", {},
         h("li", {}, tr`Lege in der Fritzbox unter Telefonie, Telefoniegeräte ein IP-Telefon an, das nur auf die Nummer für Kerberos reagiert.`),
         h("li", {}, tr`Trage es unter `, h("a", { href: "/setup/" }, tr`Einrichtung`), tr` bei Anschlüsse ein, zusammen mit der Adresse der Fritzbox, und veröffentliche.`),
         h("li", {}, tr`Ruf die Nummer an. Dein Haustelefon klingelt, und der Anruf erscheint hier.`),
         h("li", {}, tr`Nimm unter `, h("a", { href: "/sounds/" }, tr`Ansagen`), tr` eigene Ansagen auf und baue daraus Abläufe.`)));
-      root.append(head(tr`Übersicht`, addButton()), start, status, h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Letzte Anrufe`), h("a", { href: "/calls/" }, tr`Alle Anrufe`)), list));
+      root.append(head(tr`Übersicht`, addButton()), start, status, switches, h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Letzte Anrufe`), h("a", { href: "/calls/" }, tr`Alle Anrufe`)), list));
       return () => {
         start.hidden = state.ready;
+        switches.hidden = !state.switches.length;
+        switches.replaceChildren(h("header", {}, h("h2", {}, tr`Schalter`)), h("ul", { class: "rows items" }, state.switches.map((s) => h("li", {},
+          h("div", { class: "who" }, h("strong", {}, s.name), h("span", { class: "line" }, h("span", { class: `lamp ${s.until ? "on" : "off"}` }), s.until ? tr`An, ${untilText(s.until)}` : tr`Aus`)),
+          h("div", { class: "tools", "data-right": "switch" }, h("button", { type: "button", class: "btn", "aria-label": s.until ? tr`„${s.name}“ ausschalten` : tr`„${s.name}“ einschalten`, onclick: () => s.until ? setSwitch(s, 0).catch((err) => toast(err.message)) : switchDialog(s) }, s.until ? tr`Ausschalten` : tr`Einschalten`))))));
         const s = state.status, today = new Date().setHours(0, 0, 0, 0) / 1000;
         const ok = s.running && s.registered;
         const todays = state.calls.filter((c) => c.start >= today);
@@ -537,7 +568,7 @@
   }
 
   // ---- Verwaltung ----
-  const EVENTS = { login: tr`Angemeldet`, "login-password": tr`Passwort`, "login-totp": "TOTP-Code", "login-locked": tr`Anmeldung (gesperrt)`, logout: tr`Abgemeldet`, "logout-all": tr`Überall abgemeldet`, "list-change": tr`Liste geändert`, "lists-export": tr`Listen heruntergeladen`, "recording-open": tr`Aufnahme geöffnet`, "recording-delete": tr`Aufnahme gelöscht`, "live-listen": tr`Mitgehört`, "config-draft": tr`Entwurf gespeichert`, "config-discard": tr`Entwurf verworfen`, "config-publish": tr`Einrichtung veröffentlicht`, "config-export": tr`Einrichtung heruntergeladen`, code: "TOTP-Code", "sound-add": tr`Ansage hinzugefügt`, "sound-edit": tr`Ansage umbenannt`, "sound-delete": tr`Ansage gelöscht`, "system-save": tr`Land oder Löschfrist geändert`, cleanup: tr`Automatisch gelöscht`, "backup-export": tr`Sicherung heruntergeladen`, "sound-restore": tr`Ansage aus Sicherung`, "mail-save": tr`E-Mail eingestellt`, "mail-test": tr`Testnachricht verschickt`, "user-first": tr`Kerberos eingerichtet`, "user-invite": tr`Benutzer eingeladen`, "user-join": tr`Einladung angenommen`, "user-role": tr`Rolle geändert`, "user-remove": tr`Benutzer entfernt` };
+  const EVENTS = { login: tr`Angemeldet`, "login-password": tr`Passwort`, "login-totp": "TOTP-Code", "login-locked": tr`Anmeldung (gesperrt)`, logout: tr`Abgemeldet`, "logout-all": tr`Überall abgemeldet`, "list-change": tr`Liste geändert`, "lists-export": tr`Listen heruntergeladen`, "recording-open": tr`Aufnahme geöffnet`, "recording-delete": tr`Aufnahme gelöscht`, "live-listen": tr`Mitgehört`, "config-draft": tr`Entwurf gespeichert`, "config-discard": tr`Entwurf verworfen`, "config-publish": tr`Einrichtung veröffentlicht`, "config-export": tr`Einrichtung heruntergeladen`, code: "TOTP-Code", "sound-add": tr`Ansage hinzugefügt`, "sound-edit": tr`Ansage umbenannt`, "sound-delete": tr`Ansage gelöscht`, "system-save": tr`Land oder Löschfrist geändert`, switch: tr`Schalter umgelegt`, cleanup: tr`Automatisch gelöscht`, "backup-export": tr`Sicherung heruntergeladen`, "sound-restore": tr`Ansage aus Sicherung`, "mail-save": tr`E-Mail eingestellt`, "mail-test": tr`Testnachricht verschickt`, "user-first": tr`Kerberos eingerichtet`, "user-invite": tr`Benutzer eingeladen`, "user-join": tr`Einladung angenommen`, "user-role": tr`Rolle geändert`, "user-remove": tr`Benutzer entfernt` };
   const STATES = { ok: tr`Verbunden`, unregistered: tr`Nicht angemeldet`, unreachable: tr`Fritzbox antwortet nicht`, stopped: tr`Asterisk antwortet nicht` };
   const span = (sec) => sec < 60 ? `${sec} s` : sec < 3600 ? `${Math.floor(sec / 60)} min` : sec < 86400 ? `${Math.floor(sec / 3600)} h ${Math.floor(sec % 3600 / 60)} min` : `${Math.floor(sec / 86400)} d ${Math.floor(sec % 86400 / 3600)} h`;
   PAGES["/live/"] = livePage;
@@ -748,16 +779,40 @@
           h("tbody", {}, Object.entries(CALLERS).map(([list, text]) => h("tr", {}, h("td", {}, text), config.times.map((t) => h("td", {}, config.routes[key][list][t.id] ? flow[config.routes[key][list][t.id]] : h("span", { class: "dim" }, tr`Wie sonst`))), h("td", {}, flow[config.routes[key][list][""]])))))))));
     }
     function timeDialog(entry) {
-      const days = entry?.days || [1, 2, 3, 4, 5, 6, 7];
+      const days = entry?.days || [1, 2, 3, 4, 5, 6, 7], ranges = h("div", { class: "ranges" });
+      const KINDS = { week: tr`Jede Woche`, dates: tr`An bestimmten Tagen`, manual: tr`Von Hand, mit einem Schalter` };
+      const dayBox = (name, text, value) => h("input", { type: "date", name, required: true, min: "2000-01-01", max: "2099-12-31", "aria-label": text, value });
+      function addRange([first, last] = []) {
+        const to = dayBox("last", tr`Letzter Tag`, last), from = dayBox("first", tr`Erster Tag`, first);
+        from.addEventListener("change", () => { if (!to.value || to.value < from.value) to.value = from.value; });
+        const row = h("div", { class: "range" }, from, h("span", {}, tr`bis`), to, iconButton("trash", tr`Zeitraum entfernen`, () => { if (ranges.children.length > 1) row.remove(); }, "delete"));
+        ranges.append(row);
+      }
+      (entry?.ranges?.length ? entry.ranges : [undefined]).forEach((r) => addRange(r));
+      const parts = {
+        week: [h("div", { class: "span" }, field(tr`Von`, { name: "from", type: "time", required: true, value: entry?.from || "22:00" }), field(tr`Bis`, { name: "to", type: "time", required: true, value: entry?.to || "07:00" })),
+          h("fieldset", {}, h("legend", {}, tr`Tage`), h("div", { class: "days" }, [tr`Mo`, tr`Di`, tr`Mi`, tr`Do`, tr`Fr`, tr`Sa`, tr`So`].map((text, i) => h("label", {}, h("input", { type: "checkbox", name: "day", value: i + 1, checked: days.includes(i + 1) }), text)))),
+          h("p", { class: "dim" }, tr`Geht die Zeit über Mitternacht, zählt der Tag, an dem sie beginnt.`)],
+        dates: [ranges, h("button", { type: "button", class: "btn", onclick: () => addRange() }, icon("plus"), tr`Weiterer Zeitraum`), h("p", { class: "dim" }, tr`Gilt an beiden Tagen und dazwischen, jeweils rund um die Uhr.`)],
+        manual: [h("p", { class: "dim" }, tr`Nach dem Veröffentlichen steht der Schalter auf der Übersicht. Umlegen wirkt sofort und braucht keinen Code.`)],
+      };
+      const boxes = Object.entries(parts).map(([kind, content]) => [kind, h("fieldset", { class: "kind-box" }, content)]);
+      const choose = (kind) => { for (const [k, box] of boxes) { box.hidden = box.disabled = k !== kind; } }; // disabled: ausgeblendete Pflichtfelder hielten das Speichern auf
+      choose(entry?.kind || "week");
       dialog(entry ? tr`Zeit bearbeiten` : tr`Zeit hinzufügen`, [
         field("Name", { name: "name", required: true, maxlength: 60, placeholder: tr`Zum Beispiel Nacht`, value: entry?.name }),
-        h("div", { class: "span" }, field(tr`Von`, { name: "from", type: "time", required: true, value: entry?.from || "22:00" }), field(tr`Bis`, { name: "to", type: "time", required: true, value: entry?.to || "07:00" })),
-        h("fieldset", {}, h("legend", {}, tr`Tage`), h("div", { class: "days" }, [tr`Mo`, tr`Di`, tr`Mi`, tr`Do`, tr`Fr`, tr`Sa`, tr`So`].map((text, i) => h("label", {}, h("input", { type: "checkbox", name: "day", value: i + 1, checked: days.includes(i + 1) }), text)))),
-        h("p", { class: "dim" }, tr`Geht die Zeit über Mitternacht, zählt der Tag, an dem sie beginnt. Bei Überschneidungen gilt die obere.`),
+        h("label", {}, tr`Wann`, h("select", { name: "kind", onchange: (e) => choose(e.target.value) }, Object.entries(KINDS).map(([kind, text]) => h("option", { value: kind, selected: kind === (entry?.kind || "week") }, text)))),
+        boxes.map(([, box]) => box),
+        h("p", { class: "dim" }, tr`Bei Überschneidungen gilt die obere.`),
       ], (form) => {
-        const value = { id: entry?.id || `z${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), days: form.getAll("day").map(Number), from: form.get("from").slice(0, 5), to: form.get("to").slice(0, 5) };
+        const kind = form.get("kind"), lasts = form.getAll("last");
+        const value = { id: entry?.id || `z${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), kind,
+          ...(kind === "week" ? { days: form.getAll("day").map(Number), from: form.get("from").slice(0, 5), to: form.get("to").slice(0, 5) } : kind === "dates" ? { ranges: form.getAll("first").map((first, i) => [first, lasts[i]]).sort((a, b) => a[0] < b[0] ? -1 : 1) } : {}) };
         const config = now();
-        config.times = entry ? config.times.map((t) => t.id === entry.id ? value : t) : [...config.times, value];
+        // Was seltener gilt, kommt nach oben, sonst ueberstimmte die Nacht den Feiertag
+        const rank = (t) => ["manual", "dates", "week"].indexOf(t.kind);
+        if (entry && entry.kind === kind) config.times = config.times.map((t) => t.id === entry.id ? value : t);
+        else { config.times = config.times.filter((t) => t.id !== value.id); const at = config.times.findIndex((t) => rank(t) > rank(value)); config.times.splice(at < 0 ? config.times.length : at, 0, value); }
         return saveDraft(config, noteOr(entry ? tr`Zeit geändert` : tr`Zeit hinzugefügt`));
       }, { label: tr`Als Entwurf speichern` });
     }
@@ -1213,6 +1268,7 @@
   }
 
   // ---- Navigation ohne Neuladen, damit die Wiedergabe weiterläuft ----
+  const switched = h("p", { class: "switched", role: "status", hidden: true });
   const offline = h("p", { class: "offline", role: "alert", hidden: true }), view = h("div");
   const mark = h("span", { class: "mark", "aria-hidden": "true" }), nav = h("nav", { "aria-label": tr`Bereiche` }, mark, Object.entries(VIEWS).map(([path, [text, sign]]) => h("a", { href: path, title: text, "data-right": NEEDS[path] }, icon(sign), h("span", {}, text))));
   const [other, language] = window.KERBEROS_TEXTS ? ["de", "Deutsch"] : ["en", "English"];
@@ -1220,14 +1276,14 @@
   const logout = h("button", { type: "button", class: "logout", title: tr`Abmelden`, onclick: async () => { try { await request("/api/logout", {}); location.assign("/login"); } catch (err) { toast(err.message); } } }, icon("logout"), h("span", {}, tr`Abmelden`));
   document.getElementById("app").append(h("div", { class: "shell" }, h("aside", { class: "side" }, h("div", { class: "brand" }, h("img", { src: "/static/icon.svg", alt: "" }), BRAND), nav,
     source(), logout),
-  h("main", { class: "content" }, offline, view, source())), player);
+  h("main", { class: "content" }, offline, switched, view, source())), player);
   function show(focus, back) {
     leave(); leave = () => {}; follow = () => {};
     const id = (location.pathname.match(/^\/calls\/([\w.-]+)$/) || [])[1], path = id ? "/calls/" : PAGES[location.pathname] && VIEWS[location.pathname] ? location.pathname : "/";
     query = back?.query || ""; filter = back?.filter || ""; line = back?.line || ""; shown = back?.shown || 50;
     nav.querySelectorAll("a").forEach((a) => a.getAttribute("href") === path ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
     document.title = `${VIEWS[path][0]} · ${BRAND}`;
-    view.replaceChildren(); view.classList.remove("fit", "fill");
+    notice(); view.replaceChildren(); view.classList.remove("fit", "fill");
     update = () => {};
     if (id) callPage(view, id);
     else if (path === "/live/") livePage(view);

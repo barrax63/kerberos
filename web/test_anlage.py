@@ -188,7 +188,7 @@ class Rules(unittest.TestCase):
         anlage.SOUNDS = REPO
         lines = [{"id": n, "name": "", "user": f"telefon{n}", "password": ""} for n in (1, 2)]
         self.config = {**copy.deepcopy(FULL), "fritzbox": "192.168.178.1", "lines": lines,
-                       "times": [{"id": "nacht", "name": "Nacht", "days": [1, 2, 3, 4, 5, 6, 7], "from": "22:00", "to": "07:00"}]}
+                       "times": [{"id": "nacht", "name": "Nacht", "kind": "week", "days": [1, 2, 3, 4, 5, 6, 7], "from": "22:00", "to": "07:00"}]}
         self.config["routes"]["default"]["unbekannt"]["nacht"] = "voicemail"
         self.config["routes"]["2"] = {key: {"": "direkt"} for key in anlage.ROUTES}
 
@@ -371,7 +371,7 @@ class Ways(unittest.TestCase):
     def setUp(self):
         anlage.SOUNDS = REPO
         self.config = {**copy.deepcopy(FULL), "fritzbox": "192.168.178.1", "lines": [{"id": 1, "name": "", "user": "telefon1", "password": ""}],
-                       "times": [{"id": "nacht", "name": "Nacht", "days": [1, 2, 3, 4, 5, 6, 7], "from": "22:00", "to": "07:00"}]}
+                       "times": [{"id": "nacht", "name": "Nacht", "kind": "week", "days": [1, 2, 3, 4, 5, 6, 7], "from": "22:00", "to": "07:00"}]}
 
     def flow(self, name="direkt"):
         return next(f for f in self.config["flows"] if f["id"] == name)

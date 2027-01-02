@@ -59,13 +59,13 @@ BIG_BODIES = {"/api/config/draft": anlage.MAX_BYTES + 4096, "/api/config/check":
 # Was ein Benutzer darf. Jede Adresse in GET_RIGHTS und POST_RIGHTS verlangt genau eines davon.
 RIGHTS = {"calls": "Anrufe und Live sehen", "lists": "Anruflisten ändern", "recordings": "Aufnahmen und live hören",
           "delete": "Aufnahmen löschen", "admin": "Verwaltung und Sicherheitsprotokoll", "config": "Einrichtung sehen und Entwürfe ändern",
-          "publish": "Einrichtung veröffentlichen", "users": "Benutzer verwalten"}
-ROLES = {"verwalter": frozenset(RIGHTS), "bedienung": frozenset({"calls", "lists", "recordings"}), "ansicht": frozenset({"calls"})}
+          "publish": "Einrichtung veröffentlichen", "switch": "Schalter umlegen", "users": "Benutzer verwalten"}
+ROLES = {"verwalter": frozenset(RIGHTS), "bedienung": frozenset({"calls", "lists", "recordings", "switch"}), "ansicht": frozenset({"calls"})}
 GET_RIGHTS = (("/api/state", None), ("/api/admin", "admin"), ("/api/live/audio/", "recordings"), ("/api/live", "calls"),
               ("/api/calls/", "calls"), ("/lists/listen.conf", "lists"), ("/recordings/file/", "recordings"),
               ("/api/config/export", "config"), ("/api/backup", "publish"), ("/api/config", "config"),
               ("/api/sounds/file/", "config"), ("/api/sounds", "config"), ("/api/users", "users"))
-POST_RIGHTS = {"/api/logout": None, "/api/logout-all": "admin", "/api/lists": "lists", "/api/lists/import": "publish", "/api/system": "publish", "/api/sounds/restore": "publish", "/api/recordings/delete": "delete",
+POST_RIGHTS = {"/api/logout": None, "/api/logout-all": "admin", "/api/lists": "lists", "/api/switch": "switch", "/api/lists/import": "publish", "/api/system": "publish", "/api/sounds/restore": "publish", "/api/recordings/delete": "delete",
                "/api/config/draft": "config", "/api/config/check": "config", "/api/config/discard": "config", "/api/config/restore": "config", "/api/config/publish": "publish",
                "/api/sounds/add": "config", "/api/sounds/edit": "config", "/api/sounds/delete": "config",
                "/api/mail/save": "publish", "/api/mail/test": "publish",
@@ -759,6 +759,11 @@ def flow_facts(config):
     return {"flows": flows, "ways": {key: flows[choice[""]]["name"] for key, choice in config["routes"]["default"].items()}}
 
 
+def switch_list(config):
+    until = anlage.switches(config)
+    return [{"id": t["id"], "name": t["name"], "until": until[t["id"]]} for t in config["times"] if t["id"] in until]
+
+
 def state(account):
     data, may, current = load(), account.rights, anlage.active()
     chosen = system.settings()
@@ -770,6 +775,7 @@ def state(account):
         "month": month(os.stat(CALLS).st_mtime_ns, time.time() // 3600) if "calls" in may and os.path.exists(CALLS) else [],
         "status": MONITOR.current(),
         "recordings": recordings()[:MAX_ROWS] if "recordings" in may else [],
+        "switches": switch_list(current["config"]) if current else [],
         "ready": bool(current and current["config"]["lines"]),
         "lines": {line["id"]: line["name"] for line in current["config"]["lines"] if line["name"]} if current else {},
         **(flow_facts(current["config"]) if current else {"flows": {}, "ways": {}}),
@@ -1462,6 +1468,16 @@ class Handler(BaseHTTPRequestHandler):
                 before = load()
                 import_lists(form)
                 self.audit("list-change", **list_difference(before, load()))
+            elif self.path == "/api/switch":
+                current, name, until = anlage.active(), form.get("id"), form.get("until")
+                names = {t["id"]: t["name"] for t in current["config"]["times"] if t["kind"] == "manual"} if current else {}
+                if not isinstance(name, str) or name not in names:
+                    raise UserError(tr("Diesen Schalter gibt es nicht mehr."))
+                if not anlage.until_ok(until):
+                    raise UserError(tr("Der Zeitpunkt muss in der Zukunft liegen, höchstens ein Jahr."))
+                agent(switch=name, until=until)
+                end = "" if until in (0, anlage.FOREVER) else datetime.fromtimestamp(until).strftime(", %Y-%m-%d %H:%M")
+                self.try_audit("switch", target=f"{'+' if until else '-'}{names[name]}{end}")
             elif self.path == "/api/system":
                 value = form.get("value")
                 if not system.check(value):

@@ -19,6 +19,7 @@ The configuration edited in Kerberos under *Setup*. `web/anlage.py` checks it an
 | `ablaeufe.conf`, `musik.conf` | generated, included by `extensions.conf` and `musiconhold.conf` |
 | `ansagen.json` | names and texts of own announcements. The sound files are in the volume `asterisk_data` under `sounds/de` |
 | `post.json`, `post-zugang.json`, `post-stand.json` | e-mail settings, mailbox password (only readable for Asterisk), last result |
+| `schalter.conf` | until when each switch is on, as Unix time. Read by the dialplan with every call, applies at once, not part of a version |
 | `system.json` | country and how long calls and recordings are kept. Applies at once, not part of a version |
 | `zugang.json` | passwords of the lines, only readable for Asterisk. The configuration refers to them by an id |
 | `anschluesse.conf` | generated, included by `pjsip.conf`. Contains the passwords, only readable for Asterisk |

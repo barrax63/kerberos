@@ -40,7 +40,7 @@ AUDIT_EVENTS = {"login", "login-password", "login-totp", "login-locked", "logout
                 "lists-export", "recording-open", "recording-delete", "live-listen",
                 "config-draft", "config-discard", "config-publish", "config-export", "code",
                 "sound-add", "sound-edit", "sound-delete", "mail-save", "mail-test",
-                "system-save", "cleanup", "backup-export", "sound-restore",
+                "system-save", "switch", "cleanup", "backup-export", "sound-restore",
                 "user-first", "user-invite", "user-join", "user-role", "user-remove"}
 AUDIT_FIELDS = {"event", "success", "client", "user", "session", "agent", "file", "call", "removed", "added", "version", "target"}
 CONFIG_LOCK, REGISTER_SECONDS = threading.Lock(), 20
@@ -171,6 +171,16 @@ def mail(request):
     if request["mail"] == "test":
         return post.test()
     raise ValueError("unbekannte Aktion")
+
+
+def switch(request):
+    """Legt einen Schalter der aktiven Einrichtung um. Asterisk liest die Datei beim naechsten Anruf."""
+    with CONFIG_LOCK:
+        current = anlage.active()
+        if not current or request["switch"] not in anlage.switches(current["config"]) or not anlage.until_ok(request["until"]):
+            raise ValueError("unbekannter Schalter oder ungueltige Zeit")
+        anlage.save_switches(current["config"], **{request["switch"]: request["until"]})
+    return True
 
 
 def settings(request):
@@ -317,6 +327,7 @@ def publish(draft, user, target):
         if os.path.exists(anlage.path("versionen", f"{version}.json")):
             os.unlink(anlage.path("versionen", f"{version}.json"))
         return {"state": "failed", "missing": missing, "restored": apply(before["config"], before["version"])}
+    anlage.save_switches(draft["config"])
     os.unlink(target)
     anlage.forget_passwords()
     return {"state": "ok", "version": version}
@@ -329,7 +340,7 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             request = json.loads(self.rfile.readline(MAX_REQUEST))
             sprache.use(request.get("language"))
-            action = next(f for key, f in (("ask", ask), ("save", save), ("delete", delete), ("audit", audit), ("config", config), ("sound", sound), ("mail", mail), ("system", settings), ("users", users)) if key in request)
+            action = next(f for key, f in (("ask", ask), ("save", save), ("delete", delete), ("audit", audit), ("config", config), ("sound", sound), ("mail", mail), ("system", settings), ("switch", switch), ("users", users)) if key in request)
             answer = {"result": action(request)}
         except Exception as err:  # jede Stoerung wird gemeldet, der Helfer laeuft weiter
             print(f"web-agent: abgelehnt oder fehlgeschlagen: {type(err).__name__}: {err}", file=sys.stderr, flush=True)

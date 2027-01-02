@@ -19,7 +19,8 @@ import re
 import secrets
 import sys
 import tempfile
-from datetime import datetime, timezone
+import time
+from datetime import date, datetime, timezone
 
 import system
 from sprache import tr
@@ -29,8 +30,9 @@ FOLDER = system.FOLDER
 SOUNDS = os.environ.get("SOUNDS_DIR", "/var/lib/asterisk/sounds/de")
 # Eingebunden von extensions.conf, musiconhold.conf und pjsip.conf
 DIALPLAN, MUSIC, SIP = "ablaeufe.conf", "musik.conf", "anschluesse.conf"
+SWITCHES, FOREVER = "schalter.conf", 9999999999  # bis wann jeder Schalter an ist (Unix-Zeit), liest der Waehlplan bei jedem Anruf
 MAX_LINES = 5
-SCHEMA, KEEP, MAX_BYTES = 7, 50, 200 * 1024
+SCHEMA, KEEP, MAX_BYTES = 8, 50, 200 * 1024
 ROUTES = {"whitelist": "Whitelist", "blacklist": "Blacklist", "unbekannt": "Alle anderen"}
 NOTICES = re.compile(r"record-warning|hinweis-[0-9a-f]{8}")  # Ansagen, die auf die Aufzeichnung hinweisen, siehe ansagen.py
 NOW = "${STRFTIME(,,%s.%3q)}"  # EPOCH mit Bruchteilen, damit ein Spot nicht kurz vor Schluss abbricht
@@ -189,12 +191,36 @@ def lists_problems(config):
     return problems
 
 
+# Wann eine Zeit gilt: jede Woche, an bestimmten Tagen oder solange jemand den Schalter umgelegt hat
+TIMES = {"week": {"days", "from", "to"}, "dates": {"ranges"}, "manual": set()}
+
+
+def date_ok(value):
+    if not matches(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}", value):
+        return False
+    try:
+        return bool(date.fromisoformat(value))
+    except ValueError:
+        return False
+
+
 def times_problems(config):
     times, problems = config["times"], []
     need(isinstance(times, list) and len(times) <= 10, tr("Zeiten: Aufbau ungültig."))
     for entry in times:
-        fields(entry, {"id", "name", "days", "from", "to"}, tr("Zeit"))
+        kind = entry.get("kind") if isinstance(entry, dict) else None
+        need(isinstance(kind, str) and kind in TIMES, tr("Zeiten: Aufbau ungültig."))
+        fields(entry, {"id", "name", "kind"} | TIMES[kind], tr("Zeit"))
         need(matches(ID, entry["id"]) and name_ok(entry["name"]), tr("Zeit: Name ungültig."))
+        if kind == "dates":
+            ranges = entry["ranges"]
+            need(isinstance(ranges, list) and len(ranges) <= 40 and all(isinstance(r, list) and len(r) == 2 and all(map(date_ok, r)) for r in ranges), tr("Zeit: Tage ungültig."))
+            if not ranges:
+                problems.append(tr("{0}: Bitte mindestens einen Tag wählen.", entry['name']))
+            if any(first > last for first, last in ranges):
+                problems.append(tr("{0}: Ein Zeitraum endet vor seinem Anfang.", entry['name']))
+        if kind != "week":
+            continue
         need(all(matches(r"([01][0-9]|2[0-3]):[0-5][0-9]", entry[k]) for k in ("from", "to")), tr("Zeit: Uhrzeit ungültig."))
         days = entry["days"]
         need(isinstance(days, list) and all(whole(d, 1, 7) for d in days) and days == sorted(set(days)), tr("Zeit: Tage ungültig."))
@@ -466,6 +492,15 @@ def days_text(days):
     return known.get(tuple(days)) or ", ".join((tr("Mo"), tr("Di"), tr("Mi"), tr("Do"), tr("Fr"), tr("Sa"), tr("So"))[d - 1] for d in days)
 
 
+def time_text(entry):
+    if entry["kind"] == "manual":
+        return tr("{0}: Schalter, von Hand", entry["name"])
+    if entry["kind"] == "dates":
+        shown = lambda day: date.fromisoformat(day).strftime(tr("%d.%m.%Y"))
+        return f"{entry['name']}: " + ", ".join(shown(first) if first == last else tr("{0} bis {1}", shown(first), shown(last)) for first, last in entry["ranges"])
+    return tr("{0}: {1} {2} bis {3} Uhr", entry["name"], days_text(entry["days"]), entry["from"], entry["to"])
+
+
 def describe(config, label=lambda name: name):
     """[{title, lines: [[Tiefe, Text]]}], nur fuer geprueften Aufbau. key benennt die festen Abschnitte, flow einen Ablauf."""
     phones = {p["id"]: p["name"] for p in config["phones"]}
@@ -534,7 +569,7 @@ def describe(config, label=lambda name: name):
         for key, text in ROUTES.items():
             rules.append([1, f"{tr(text)}: {flows[rule[key]['']]['name']}" + "".join(f", {name}: {flows[rule[key][t]]['name']}" for t, name in times.items() if t in rule[key])])
     out = [{"key": "routes", "title": tr("Zuordnung"), "lines": rules},
-           {"key": "times", "title": tr("Zeiten"), "lines": [[0, tr("{0}: {1} {2} bis {3} Uhr", t['name'], days_text(t['days']), t['from'], t['to'])] for t in config["times"]]},
+           {"key": "times", "title": tr("Zeiten"), "lines": [[0, time_text(t)] for t in config["times"]]},
            {"key": "lines", "title": tr("Anschlüsse"), "lines": [[0, "Fritzbox: " + (config["fritzbox"] or tr("noch nicht eingetragen"))]] + [
                [0, line_title(line) + tr(": Benutzer {0}, ", line["user"]) + (tr("Kennwort gespeichert ({0})", line['password'][:4]) if line["password"] else tr("Kennwort fehlt"))]
                for line in config["lines"]]},
@@ -725,6 +760,16 @@ def windows(entry):
     return [f"{entry['from']}-23:59,{days(0)}", *([f"00:00-{before(entry['to'])},{days(1)}"] if entry["to"] != "00:00" else [])]
 
 
+def jumps(entry, target):
+    """Zeilen, die zu target springen, solange die Zeit gilt."""
+    if entry["kind"] == "manual":
+        return [f"GotoIf($[0${{AST_CONFIG(kerberos/{SWITCHES},schalter,{entry['id']})}}>${{EPOCH}}]?{target})"]
+    if entry["kind"] == "dates":  # beide Tage zaehlen mit
+        today = "${STRFTIME(${EPOCH},,%Y%m%d)}"
+        return [f"GotoIf($[{today}>={first.replace('-', '')} & {today}<={last.replace('-', '')}]?{target})" for first, last in entry["ranges"]]
+    return [f"GotoIfTime({window},*,*?{target})" for window in windows(entry)]
+
+
 def render_choice(config, route):
     """Welcher Ablauf gilt fuer diese Liste, den angerufenen Anschluss und die Uhrzeit."""
     context = Context(route)
@@ -737,8 +782,8 @@ def render_choice(config, route):
         choice, label = config["routes"][target][route], "" if target == "default" else f"anschluss{target}"
         context.add(f"NoOp(REGEL {target})", label)
         for entry in config["times"]:  # bei Ueberschneidung gilt die erste
-            for window in windows(entry) if entry["id"] in choice else ():
-                context.add(f"GotoIfTime({window},*,*?ablauf-{choice[entry['id']]},s,1)")
+            for jump in jumps(entry, f"ablauf-{choice[entry['id']]},s,1") if entry["id"] in choice else ():
+                context.add(jump)
         context.add(f"Goto(ablauf-{choice['']},s,1)")
     return f"\n[{route}]\n" + "\n".join(context.lines) + "\n"
 
@@ -836,8 +881,8 @@ def render_dialplan(config, version):
                     for k, way in enumerate(step["ways"], 1):
                         target = f"weg{n}x{k}"
                         if step["by"] == "time":
-                            for window in windows(next(e for e in config["times"] if e["id"] == way["when"])):
-                                context.add(f"GotoIfTime({window},*,*?{target})")
+                            for jump in jumps(next(e for e in config["times"] if e["id"] == way["when"]), target):
+                                context.add(jump)
                         elif step["by"] == "random":
                             total += way["when"]
                             context.add(f"GotoIf($[${{ZUFALL}}<={total}]?{target})")
@@ -1008,6 +1053,8 @@ def upgrade(config):
             config = {**config, "schema": 7, "flows": [{**f, "steps": own_ways(f["steps"]), "end": own_ways(f["end"])} for f in config["flows"]]}
         except (KeyError, TypeError, AttributeError):
             pass
+    if config.get("schema") == 7 and isinstance(config.get("times"), list):
+        config = {**config, "schema": 8, "times": [{**t, "kind": "week"} if isinstance(t, dict) else t for t in config["times"]]}
     return config
 
 
@@ -1131,6 +1178,29 @@ def dump(value):
     return json.dumps(value, ensure_ascii=False, indent=1) + "\n"
 
 
+# ---- Schalter: gelten sofort, auch waehrend eines Anrufs, und gehoeren zu keiner Version ----
+
+def switches(config):
+    """{Kennzeichen: an bis (Unix-Zeit), 0 heisst aus}. Abgelaufene sind aus."""
+    try:
+        with open(path(SWITCHES), encoding="utf-8") as f:
+            known = {m[1]: int(m[2]) for m in re.finditer(r"(?m)^([a-z][a-z0-9-]{0,30}) = (\d{1,10})$", f.read())}
+    except OSError:
+        known = {}
+    return {t["id"]: until if (until := known.get(t["id"], 0)) > time.time() else 0 for t in config["times"] if t["kind"] == "manual"}
+
+
+def until_ok(value):
+    """Aus, bis auf Widerruf oder laengstens ein gutes Jahr."""
+    return type(value) is int and (value in (0, FOREVER) or time.time() < value < time.time() + 400 * 86400)
+
+
+def save_switches(config, **change):
+    """Schalter, die es in der Einrichtung nicht gibt, fallen dabei weg."""
+    values = {**switches(config), **change}
+    write(path(SWITCHES), WARNING + "[schalter]\n" + "".join(f"{key} = {until}\n" for key, until in values.items() if until))
+
+
 def generate(config, version):
     write(path(MUSIC), render_music(config, read_music()))
     write(path(SIP), render_sip(config, passwords()), 0o600)
@@ -1170,6 +1240,7 @@ def start():
     for text in problems(current["config"], passwords()):
         print(f"kerberos: Warnung: {text}", file=sys.stderr)
     generate(current["config"], current["version"])
+    save_switches(current["config"])  # fehlt die Datei, warnt Asterisk bei jedem Anruf
     print(f"kerberos: Einrichtung Version {current['version']} erzeugt", file=sys.stderr)
 
 

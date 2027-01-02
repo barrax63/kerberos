@@ -164,7 +164,7 @@ main.content { min-width: 0; width: 100%; max-width: 1400px; margin: 0 auto; pad
 /* Verlauf, Aufnahmen und Listen: Suche und Kopf bleiben stehen, nur die Eintraege scrollen */
 @media (min-width: 961px) and (min-height: 600px) {
   main.content:has(.fill) { display: flex; flex-direction: column; height: 100vh; height: 100dvh; padding-bottom: calc(1.25rem + var(--player)); overflow: hidden; }
-  main.content:has(.fill) > .offline { flex: none; }
+  main.content:has(.fill) > .offline, main.content:has(.fill) > .switched { flex: none; }
   .fill { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .fill > * { flex: none; }
   .fill > [data-scroll] { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
@@ -178,7 +178,7 @@ main.content { min-width: 0; width: 100%; max-width: 1400px; margin: 0 auto; pad
 /* Genug Platz: Die Seite steht still, nur der Ablauf scrollt */
 @media (min-width: 1101px) and (min-height: 900px) {
   main.content:has(.fit) { display: flex; flex-direction: column; height: 100vh; height: 100dvh; padding-bottom: calc(1.25rem + var(--player)); overflow: hidden; }
-  main.content:has(.fit) > .offline, main.content:has(.fit) .filters { flex: none; }
+  main.content:has(.fit) > .offline, main.content:has(.fit) > .switched, main.content:has(.fit) .filters { flex: none; }
   main.content > div:has(.fit), .fit { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .fit > * { flex: none; }
   .fit > .detail { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
@@ -279,7 +279,7 @@ main.content { min-width: 0; width: 100%; max-width: 1400px; margin: 0 auto; pad
 .versions .who span, .items .who span { overflow-wrap: anywhere; }
 dialog.wide { width: min(36rem, calc(100vw - 2rem)); }
 .no-calls [data-right="calls"], .no-lists [data-right="lists"], .no-recordings [data-right="recordings"], .no-delete [data-right="delete"],
-.no-admin [data-right="admin"], .no-config [data-right="config"], .no-publish [data-right="publish"], .no-users [data-right="users"] { display: none !important; }
+.no-admin [data-right="admin"], .no-config [data-right="config"], .no-publish [data-right="publish"], .no-switch [data-right="switch"], .no-users [data-right="users"] { display: none !important; }
 
 /* Administration */
 .pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
@@ -320,6 +320,10 @@ legend { padding: 0; margin-bottom: .3rem; font-size: .9rem; font-weight: 550; }
 .toast { position: fixed; z-index: 9; left: 50%; bottom: calc(1.25rem + var(--player)); transform: translateX(-50%); display: flex; align-items: center; gap: 1rem; width: max-content; max-width: calc(100vw - 2rem); padding: .65rem 1rem; border-radius: var(--radius); background: #12292c; color: #fff; border: 1px solid #38565a; }
 .toast button { border: 0; background: none; color: #8edbe0; font-weight: 650; min-height: 32px; cursor: pointer; }
 .offline { padding: .6rem 1rem; margin-bottom: 1rem; border-radius: var(--radius); background: var(--bad-bg); color: var(--bad); }
+.switched { padding: .6rem 1rem; margin: 0 0 1rem; border-radius: var(--radius); background: var(--info-bg); color: var(--info); } .switched a { color: inherit; font-weight: 600; }
+.who .line { display: flex; align-items: center; gap: .5rem; }
+.kind-box { border: 0; margin: 0; padding: 0; min-width: 0; } .kind-box:not([hidden]) { display: grid; gap: .8rem; justify-items: start; } .kind-box > .span, .ranges { width: 100%; }
+.ranges { display: grid; gap: .5rem; } .range { display: grid; grid-template-columns: 1fr auto 1fr auto; align-items: center; gap: .5rem; } .range input { min-width: 0; width: 100%; }
 
 /* Anmeldung */
 .login { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 1rem; background: var(--side); }
