@@ -36,7 +36,7 @@
   const VIEWS = { "/": [tr`Übersicht`, "home"], "/live/": ["Live", "live"], "/calls/": [tr`Anrufe`, "calls"], "/lists/": [tr`Anruflisten`, "lists"], "/recordings/": [tr`Aufnahmen`, "mic"], "/sounds/": [tr`Ansagen`, "sound"], "/setup/": [tr`Einrichtung`, "setup"], "/admin/": [tr`Verwaltung`, "admin"] };
   // Recht, das eine Seite verlangt. Der Server prueft es selbst, hier geht es nur um die Anzeige
   const NEEDS = { "/live/": "calls", "/calls/": "calls", "/recordings/": "recordings", "/setup/": "config", "/sounds/": "config", "/admin/": "admin" };
-  const ALL_RIGHTS = ["calls", "lists", "recordings", "delete", "admin", "config", "publish", "users"];
+  const ALL_RIGHTS = ["calls", "lists", "recordings", "delete", "admin", "config", "publish", "switch", "users"];
 
   let fresh = new Set(), state = null, seen = "", update = () => {}, follow = () => {}, leave = () => {}, firstLoad = null, tag = "", query = "", filter = "", line = "", shown = 50;
 
@@ -88,6 +88,7 @@
   const passed = (flows) => flows.length === 1 ? flows[0] : { name: flows.map((f) => f.name).join(" → "), ring: flows.some((f) => f.ring), voicemail: flows.some((f) => f.voicemail) };
   // Der Ablauf, den der Anrufer erlebt hat. Aeltere Anrufe haben keinen vermerkt, damals hing er an der Liste
   const flowOf = (call) => call.flow ? passed(call.flow.split("+").map((id) => state?.flows[id] || { name: id })) : { whitelist: { name: tr`Direkt durch`, ring: true }, blacklist: { name: "Hotline" } }[call.path] || { name: tr`Warteschleife`, ring: true };
+  const onlyFritzbox = (status) => Object.keys(status.boxes).every((id) => id === "fritzbox");
   const isHotline = (call) => !flowOf(call).ring && !flowOf(call).voicemail;
   const matches = (...texts) => {
     const q = query.trim().toLowerCase(), digits = q.replace(/[\s/()-]/g, "");
@@ -118,10 +119,37 @@
     fresh = new Set(before ? data.calls.filter((c) => !before.has(c.id)).map((c) => c.id) : []);
     for (const right of ALL_RIGHTS) document.body.classList.toggle(`no-${right}`, !data.me.rights.includes(right));
     logout.title = tr`Angemeldet als ${data.me.name}`;
-    seen = now; state = data; update();
+    seen = now; state = data; notice(); update();
   }
   async function refresh() {
     try { accept(await request(state && tag ? `/api/state?have=${tag}` : "/api/state")); } catch (err) { offline.textContent = tr`${err.message}. Die Anzeige ist möglicherweise veraltet.`; offline.hidden = false; }
+  }
+  // ---- Schalter: gelten sofort, ohne Veroeffentlichen ----
+  const FOREVER = 9999999999;
+  function untilText(until) {
+    if (until >= FOREVER) return tr`bis auf Widerruf`;
+    const end = new Date(until * 1000);
+    return daysAgo(end) === 0 ? tr`bis ${time(end)} Uhr` : tr`bis ${end.toLocaleDateString(LOCALE, { weekday: "short", day: "2-digit", month: "2-digit" })}, ${time(end)} Uhr`;
+  }
+  async function setSwitch(entry, until) {
+    accept(await request("/api/switch", { id: entry.id, until }));
+    toast(until ? tr`„${entry.name}“ ist an, ${untilText(until)}` : tr`„${entry.name}“ ist aus`);
+  }
+  function switchDialog(entry) {
+    const pad = (n) => String(n).padStart(2, "0"), soon = new Date(Date.now() + 2 * 3600e3);
+    const at = h("input", { type: "datetime-local", name: "at", "aria-label": tr`Zeitpunkt`, value: `${soon.getFullYear()}-${pad(soon.getMonth() + 1)}-${pad(soon.getDate())}T${pad(soon.getHours())}:00` });
+    const box = h("label", { hidden: true }, tr`Zeitpunkt`, at);
+    dialog(tr`„${entry.name}“ einschalten`, [
+      h("label", {}, tr`Wie lange`, h("select", { name: "span", onchange: (e) => { box.hidden = e.target.value !== "at"; at.required = !box.hidden; } },
+        [["1", tr`1 Stunde`], ["day", tr`Bis Mitternacht`], ["at", tr`Bis zu einem Zeitpunkt`], ["forever", tr`Bis auf Widerruf`]].map(([value, text]) => h("option", { value }, text)))), box,
+      h("p", { class: "dim" }, tr`Gilt ab dem nächsten Anruf.`),
+    ], (form) => setSwitch(entry, { 1: () => Math.ceil(Date.now() / 1000) + 3600, day: () => new Date().setHours(24, 0, 0, 0) / 1000, at: () => Math.floor(new Date(form.get("at")) / 1000), forever: () => FOREVER }[form.get("span")]()), { label: tr`Einschalten` });
+  }
+  // Ein vergessener Schalter soll auf jeder Seite auffallen
+  function notice() {
+    const on = (state?.switches || []).filter((s) => s.until);
+    switched.hidden = !on.length || location.pathname === "/";
+    switched.replaceChildren(tr`Eingeschaltet: `, h("a", { href: "/" }, on.map((s) => `${s.name} ${untilText(s.until)}`).join(", ")));
   }
   async function saveEntry(entry, message, undo) {
     accept(await request("/api/lists", { action: "save", ...entry }));
@@ -281,20 +309,24 @@
   // ---- Seiten: Kopf einmal bauen, danach nur den Inhalt erneuern ----
   const PAGES = {
     "/"(root) {
-      const status = h("div", { class: "status" }), list = h("div");
+      const status = h("div", { class: "status" }), list = h("div"), switches = h("section", { class: "panel", hidden: true });
       const start = h("section", { class: "panel start", hidden: true, "data-right": "config" }, h("header", {}, h("h2", {}, tr`Erste Schritte`)), h("ol", {},
         h("li", {}, tr`Lege in der Fritzbox unter Telefonie, Telefoniegeräte ein IP-Telefon an, das nur auf die Nummer für Kerberos reagiert.`),
         h("li", {}, tr`Trage es unter `, h("a", { href: "/setup/" }, tr`Einrichtung`), tr` bei Anschlüsse ein, zusammen mit der Adresse der Fritzbox, und veröffentliche.`),
         h("li", {}, tr`Ruf die Nummer an. Dein Haustelefon klingelt, und der Anruf erscheint hier.`),
         h("li", {}, tr`Nimm unter `, h("a", { href: "/sounds/" }, tr`Ansagen`), tr` eigene Ansagen auf und baue daraus Abläufe.`)));
-      root.append(head(tr`Übersicht`, addButton()), start, status, h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Letzte Anrufe`), h("a", { href: "/calls/" }, tr`Alle Anrufe`)), list));
+      root.append(head(tr`Übersicht`, addButton()), start, status, switches, h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Letzte Anrufe`), h("a", { href: "/calls/" }, tr`Alle Anrufe`)), list));
       return () => {
         start.hidden = state.ready;
+        switches.hidden = !state.switches.length;
+        switches.replaceChildren(h("header", {}, h("h2", {}, tr`Schalter`)), h("ul", { class: "rows items" }, state.switches.map((s) => h("li", {},
+          h("div", { class: "who" }, h("strong", {}, s.name), h("span", { class: "line" }, h("span", { class: `lamp ${s.until ? "on" : "off"}` }), s.until ? tr`An, ${untilText(s.until)}` : tr`Aus`)),
+          h("div", { class: "tools", "data-right": "switch" }, h("button", { type: "button", class: "btn", "aria-label": s.until ? tr`„${s.name}“ ausschalten` : tr`„${s.name}“ einschalten`, onclick: () => s.until ? setSwitch(s, 0).catch((err) => toast(err.message)) : switchDialog(s) }, s.until ? tr`Ausschalten` : tr`Einschalten`))))));
         const s = state.status, today = new Date().setHours(0, 0, 0, 0) / 1000;
         const ok = s.running && s.registered;
         const todays = state.calls.filter((c) => c.start >= today);
         status.replaceChildren(
-          h("div", {}, h("dl", {}, h("dt", {}, tr`Telefonanlage`), h("dd", { class: "line" }, h("span", { class: `lamp ${ok ? "on" : ""}` }), ok ? tr`Mit der Fritzbox verbunden` : s.running ? tr`Nicht bei der Fritzbox angemeldet` : tr`Asterisk antwortet nicht`))),
+          h("div", {}, h("dl", {}, h("dt", {}, tr`Telefonanlage`), h("dd", { class: "line" }, h("span", { class: `lamp ${ok ? "on" : ""}` }), ok ? (onlyFritzbox(s) ? tr`Mit der Fritzbox verbunden` : tr`Verbunden`) : s.running ? (onlyFritzbox(s) ? tr`Nicht bei der Fritzbox angemeldet` : tr`Nicht angemeldet`) : tr`Asterisk antwortet nicht`))),
           cell(tr`Aktive Anrufe`, s.active ? h("a", { href: "/live/" }, s.active) : 0), cell(tr`Anrufe heute`, todays.length),
           cell(tr`Hotline, 30 Tage`, state.month.filter(isHotline).reduce((sum, c) => sum + c.count, 0)));
         list.replaceChildren(state.calls.length ? h("ul", { class: "rows" }, state.calls.slice(0, 8).map((c) => callRow(c, true))) : empty(tr`Noch keine Anrufe aufgezeichnet. Der Verlauf beginnt mit dem nächsten Anruf.`));
@@ -537,8 +569,8 @@
   }
 
   // ---- Verwaltung ----
-  const EVENTS = { login: tr`Angemeldet`, "login-password": tr`Passwort`, "login-totp": "TOTP-Code", "login-locked": tr`Anmeldung (gesperrt)`, logout: tr`Abgemeldet`, "logout-all": tr`Überall abgemeldet`, "list-change": tr`Liste geändert`, "lists-export": tr`Listen heruntergeladen`, "recording-open": tr`Aufnahme geöffnet`, "recording-delete": tr`Aufnahme gelöscht`, "live-listen": tr`Mitgehört`, "config-draft": tr`Entwurf gespeichert`, "config-discard": tr`Entwurf verworfen`, "config-publish": tr`Einrichtung veröffentlicht`, "config-export": tr`Einrichtung heruntergeladen`, code: "TOTP-Code", "sound-add": tr`Ansage hinzugefügt`, "sound-edit": tr`Ansage umbenannt`, "sound-delete": tr`Ansage gelöscht`, "system-save": tr`Land oder Löschfrist geändert`, cleanup: tr`Automatisch gelöscht`, "backup-export": tr`Sicherung heruntergeladen`, "sound-restore": tr`Ansage aus Sicherung`, "mail-save": tr`E-Mail eingestellt`, "mail-test": tr`Testnachricht verschickt`, "user-first": tr`Kerberos eingerichtet`, "user-invite": tr`Benutzer eingeladen`, "user-join": tr`Einladung angenommen`, "user-role": tr`Rolle geändert`, "user-remove": tr`Benutzer entfernt` };
-  const STATES = { ok: tr`Verbunden`, unregistered: tr`Nicht angemeldet`, unreachable: tr`Fritzbox antwortet nicht`, stopped: tr`Asterisk antwortet nicht` };
+  const EVENTS = { login: tr`Angemeldet`, "login-password": tr`Passwort`, "login-totp": "TOTP-Code", "login-locked": tr`Anmeldung (gesperrt)`, logout: tr`Abgemeldet`, "logout-all": tr`Überall abgemeldet`, "list-change": tr`Liste geändert`, "lists-export": tr`Listen heruntergeladen`, "recording-open": tr`Aufnahme geöffnet`, "recording-delete": tr`Aufnahme gelöscht`, "live-listen": tr`Mitgehört`, "config-draft": tr`Entwurf gespeichert`, "config-discard": tr`Entwurf verworfen`, "config-publish": tr`Einrichtung veröffentlicht`, "config-export": tr`Einrichtung heruntergeladen`, code: "TOTP-Code", "sound-add": tr`Ansage hinzugefügt`, "sound-edit": tr`Ansage umbenannt`, "sound-delete": tr`Ansage gelöscht`, "system-save": tr`Land oder Löschfrist geändert`, switch: tr`Schalter umgelegt`, cleanup: tr`Automatisch gelöscht`, "backup-export": tr`Sicherung heruntergeladen`, "sound-restore": tr`Ansage aus Sicherung`, "mail-save": tr`E-Mail eingestellt`, "mail-test": tr`Testnachricht verschickt`, "user-first": tr`Kerberos eingerichtet`, "user-invite": tr`Benutzer eingeladen`, "user-join": tr`Einladung angenommen`, "user-role": tr`Rolle geändert`, "user-remove": tr`Benutzer entfernt` };
+  const STATES = { ok: tr`Verbunden`, unregistered: tr`Nicht angemeldet`, unreachable: tr`Gegenstelle antwortet nicht`, stopped: tr`Asterisk antwortet nicht` };
   const span = (sec) => sec < 60 ? `${sec} s` : sec < 3600 ? `${Math.floor(sec / 60)} min` : sec < 86400 ? `${Math.floor(sec / 3600)} h ${Math.floor(sec % 3600 / 60)} min` : `${Math.floor(sec / 86400)} d ${Math.floor(sec % 86400 / 3600)} h`;
   PAGES["/live/"] = livePage;
   PAGES["/admin/"] = (root) => {
@@ -585,7 +617,7 @@
       const bad = d.samples.filter((p) => p[1] !== "ok").length, share = d.samples.length ? 100 - bad / d.samples.length * 100 : 0;
       const table = (heads, rows, name) => h("div", { class: "table-wrap", ...(name ? { "data-scroll": name, tabindex: 0, role: "region", "aria-label": name } : {}) }, h("table", {}, h("thead", {}, h("tr", {}, heads.map((x) => h("th", { scope: "col" }, x)))), h("tbody", {}, rows.map((row) => h("tr", {}, row.map((x) => h("td", {}, x)))))));
       body.replaceChildren(
-        h("div", { class: "status" }, h("div", {}, h("dl", {}, h("dt", {}, tr`Verbindung zur Fritzbox`), h("dd", { class: "line" }, lamp(ok), STATES[!d.running ? "stopped" : !d.registered ? "unregistered" : d.reachable === false ? "unreachable" : "ok"]))),
+        h("div", { class: "status" }, h("div", {}, h("dl", {}, h("dt", {}, onlyFritzbox(d) ? tr`Verbindung zur Fritzbox` : tr`Verbindung`), h("dd", { class: "line" }, lamp(ok), STATES[!d.running ? "stopped" : !d.registered ? "unregistered" : d.reachable === false ? "unreachable" : "ok"]))),
           cell(tr`Antwortzeit`, d.rtt === null ? "–" : `${d.rtt.toLocaleString(LOCALE)} ms`), cell(tr`Aktive Anrufe`, d.active), cell(tr`Verfügbar`, `${(Math.floor(share * 10) / 10).toLocaleString(LOCALE)} %`)),
         h("div", { class: "detail" }, h("div", { class: "stack" },
           h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Antwortzeit in Millisekunden`), h("span", { class: "dim" }, tr`Seit ${day(new Date(d.since * 1000))}, ${time(new Date(d.since * 1000))}, höchstens 24 Stunden`)), h("div", { class: "history" }, history(d))),
@@ -594,7 +626,7 @@
           h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Zustandswechsel`)), table([tr`Zeit`, tr`Zustand`], d.changes.map((c) => { const t = new Date(c.time * 1000); return [`${day(t)}, ${t.toLocaleTimeString(LOCALE)}`, h("span", {}, lamp(c.state === "ok"), " ", STATES[c.state])]; }), tr`Zustandswechsel`))),
           h("section", { class: "panel flow-panel" }, h("header", {}, h("h2", {}, tr`Sicherheitsprotokoll`), h("button", { type: "button", class: "btn", onclick: () => dialog(tr`Überall abmelden?`, h("p", {}, tr`Alle Geräte müssen sich danach neu anmelden, auch dieses.`), async () => { await request("/api/logout-all", {}); location.assign("/login"); }, { label: tr`Überall abmelden`, danger: true }) }, icon("logout"), tr`Überall abmelden`)),
             d.security.audit.length ? table([tr`Zeit`, tr`Ereignis`, tr`Adresse`, tr`Einzelheiten`], d.security.audit.map((l) => { const t = new Date(l.time); return [`${day(t)}, ${t.toLocaleTimeString(LOCALE)}`, h("span", {}, lamp(l.success), " ", `${EVENTS[l.event] || l.event}${l.success ? "" : tr` abgelehnt`}`), l.client, h("span", { class: "what" }, [l.user && tr`Benutzer: ${l.user}`, l.target && tr`Betrifft: ${l.target}`, l.version && `Version ${l.version}`, l.event === "cleanup" ? tr`${l.file} Anrufe und Aufnahmen` : l.file, l.call, l.removed && tr`Entfernt: ${l.removed}`, l.added && tr`Eingetragen: ${l.added}`].filter(Boolean).join(" · "))]; }), tr`Sicherheitsprotokoll`) : empty(tr`Noch keine Einträge.`))),
-          h("div", { class: "stack" }, h("section", { class: "panel" }, h("header", {}, h("h2", {}, "PJSIP")), facts([...d.lines.map((l) => [d.lines.length > 1 ? lineName(l.line) || tr`Anschluss ${l.line}` : tr`Anmeldung`, l.registered ? tr`Angemeldet${l.expires === null ? "" : tr`, erneuert in ${l.expires} s`}` : tr`Nicht angemeldet`]), [tr`Erreichbar`, d.reachable === null ? tr`Noch nicht gemessen` : d.reachable ? tr`Ja` : tr`Nein`], [tr`Fritzbox`, d.server], [tr`Benutzer`, d.user], ["Transport", d.transport], ["Codecs", d.codecs.map((c) => c.toUpperCase()).join(", ")]])),
+          h("div", { class: "stack" }, h("section", { class: "panel" }, h("header", {}, h("h2", {}, "PJSIP")), facts([...d.lines.map((l) => [d.lines.length > 1 ? lineName(l.line) || tr`Anschluss ${l.line}` : tr`Anmeldung`, l.registered ? tr`Angemeldet${l.expires === null ? "" : tr`, erneuert in ${l.expires} s`}` : tr`Nicht angemeldet`]), ...(Object.keys(d.boxes).length ? Object.entries(d.boxes) : [["", null]]).map(([id, up]) => [Object.keys(d.boxes).length > 1 ? tr`${state?.boxes[id] || id} erreichbar` : tr`Erreichbar`, up === null ? tr`Noch nicht gemessen` : up ? tr`Ja` : tr`Nein`]), [state?.boxes[Object.keys(d.boxes)[0]] || tr`Fritzbox`, d.server], [tr`Benutzer`, d.user], ["Transport", d.transport], ["Codecs", d.codecs.map((c) => c.toUpperCase()).join(", ")]])),
             h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Asterisk")), facts([["Version", d.version], [tr`Läuft seit`, d.running ? span(d.uptime) : tr`Läuft nicht`]])),
             h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Sicherheit`)), facts([[tr`Angemeldete Geräte`, String(d.security.sessions)]])), people && peoplePanel())));
       body.querySelectorAll("td .lamp").forEach((l) => { l.style.display = "inline-block"; });
@@ -603,8 +635,8 @@
 
   // ---- Einrichtung: aktive Version, Entwurf, Versionen ----
   // Der Ablauf, der gerade bearbeitet wird. Bleibt beim Wechsel auf andere Seiten erhalten.
-  let editing = null;
-  addEventListener("beforeunload", (e) => { if (editing && JSON.stringify(editing.flow) !== editing.before) e.preventDefault(); });
+  let editing = null, trial = null;
+  addEventListener("beforeunload", (e) => { if (editing && (JSON.stringify(editing.flow) !== editing.before || editing.cases.length)) e.preventDefault(); });
   // ZIP ohne Kompression, wie Kerberos sie schreibt: {Name: Inhalt}
   function unzip(buffer) {
     const bytes = new Uint8Array(buffer), view = new DataView(buffer), out = {}, broken = () => { throw new Error(tr`Das ist keine Sicherung von Kerberos.`); };
@@ -677,28 +709,54 @@
       dialog(tr`Adresse der Fritzbox`, field(tr`IP-Adresse`, { name: "address", required: true, maxlength: 15, placeholder: "192.168.178.1", value: now().fritzbox }, tr`In der Fritzbox unter Heimnetz, Netzwerk, Netzwerkeinstellungen.`),
         (form) => saveDraft({ ...now(), fritzbox: form.get("address").trim() }, noteOr(tr`Adresse der Fritzbox geändert`)), { label: tr`Als Entwurf speichern` });
     }
+    const boxName = (config, id) => id ? config.boxes.find((x) => x.id === id)?.name || id : tr`Fritzbox`;
+    // Auswahl der Gegenstelle, nur wenn es mehrere gibt
+    const boxPick = (config, chosen, changed) => config.boxes.length ? h("label", {}, tr`Gegenstelle`, h("select", { name: "box", onchange: (e) => changed(e.target.value) }, [["", tr`Fritzbox`], ...config.boxes.map((x) => [x.id, x.name])].map(([id, text]) => h("option", { value: id, selected: id === chosen }, text)))) : null;
+    function otherBoxDialog(other) {
+      dialog(other ? tr`Gegenstelle bearbeiten` : tr`Gegenstelle hinzufügen`, [
+        h("p", { class: "dim" }, tr`Eine andere Telefonanlage oder ein SBC in deinem Heimnetz. Richte dort ein Konto für Kerberos ein, das nicht nach draußen telefonieren darf.`),
+        field("Name", { name: "name", required: true, maxlength: 60, placeholder: tr`Zum Beispiel Büroanlage`, value: other?.name }),
+        field(tr`IP-Adresse`, { name: "address", required: true, maxlength: 15, placeholder: "192.168.178.20", value: other?.address }, tr`Sie muss immer gleich bleiben, an ihr erkennt Kerberos die Anlage.`),
+      ], (form) => {
+        const config = now(), entry = { id: other?.id || `g${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), address: form.get("address").trim() };
+        config.boxes = other ? config.boxes.map((x) => x.id === other.id ? entry : x) : [...config.boxes, entry];
+        return saveDraft(config, noteOr(other ? tr`Gegenstelle geändert` : tr`Gegenstelle hinzugefügt`));
+      }, { label: tr`Als Entwurf speichern` });
+    }
+    function dropBox(other) {
+      const config = now(), users = [...config.lines.filter((l) => l.box === other.id).map((l) => l.name || tr`Anschluss ${l.id}`), ...config.phones.filter((p) => p.box === other.id).map((p) => p.name)];
+      if (users.length) return toast(tr`„${other.name}“ wird noch benutzt: ${users.join(", ")}.`);
+      drop("boxes", other, tr`Gegenstelle entfernt`);
+    }
     function lineDialog(line) {
       const stored = line && data.passwords.includes(line.password); // fehlt nach dem Einlesen auf einer anderen Anlage
       const config = now(), id = line?.id || [1, 2, 3, 4, 5].find((n) => !config.lines.some((l) => l.id === n));
-      dialog(line ? tr`Anschluss bearbeiten` : tr`Anschluss hinzufügen`, [
-        h("p", { class: "dim" }, tr`Jede Rufnummer braucht in der Fritzbox ein eigenes IP-Telefon, das nur auf diese Nummer reagiert.`),
-        !config.fritzbox && field(tr`IP-Adresse der Fritzbox`, { name: "address", required: true, maxlength: 15, placeholder: "192.168.178.1" }),
+      const fritz = h("div", {}, h("p", { class: "dim" }, tr`Jede Rufnummer braucht in der Fritzbox ein eigenes IP-Telefon, das nur auf diese Nummer reagiert.`),
+        !config.fritzbox && field(tr`IP-Adresse der Fritzbox`, { name: "address", required: true, maxlength: 15, placeholder: "192.168.178.1" }));
+      const choose = (box) => { fritz.hidden = Boolean(box); const address = fritz.querySelector("input"); if (address) address.disabled = Boolean(box); };
+      choose(line?.box || "");
+      dialog(line ? tr`Anschluss bearbeiten` : tr`Anschluss hinzufügen`, [boxPick(config, line?.box || "", choose), fritz,
         field("Name", { name: "name", maxlength: 60, placeholder: tr`Zum Beispiel die Rufnummer`, value: line?.name }, tr`Steht im Anrufverlauf.`),
         field(tr`Benutzername des IP-Telefons`, { name: "user", required: true, minlength: 2, maxlength: 32, autocapitalize: "none", spellcheck: "false", value: line?.user }),
         field(tr`Kennwort des IP-Telefons`, { name: "password", type: "password", required: !stored, maxlength: 128, autocomplete: "new-password", placeholder: stored ? tr`Leer lassen, um es zu behalten` : undefined }, tr`Lässt sich später nur ersetzen, nicht mehr anzeigen.`),
       ], (form) => {
-        const entry = { id, name: form.get("name").trim().replace(/\s+/g, " "), user: form.get("user").trim(), password: line?.password || "" }, password = form.get("password");
+        const entry = { id, name: form.get("name").trim().replace(/\s+/g, " "), user: form.get("user").trim(), password: line?.password || "", box: form.get("box") || "" }, password = form.get("password");
         config.lines = [...config.lines.filter((l) => l.id !== id), entry].sort((a, b) => a.id - b.id);
         if (form.get("address")) config.fritzbox = form.get("address").trim();
         return saveDraft(config, noteOr(line ? tr`Anschluss geändert` : tr`Anschluss hinzugefügt`), password ? { [id]: password } : {});
       }, { label: tr`Als Entwurf speichern` });
     }
     function phoneDialog(phone) {
+      const config = now(), hint = h("small", { class: "dim" }), number = h("input", { autocomplete: "off", name: "number", required: true, maxlength: 5, value: phone?.number });
+      const choose = (box) => {
+        number.pattern = box ? "\\*\\*[1-689][0-9]{0,2}|[1-9][0-9]{1,3}" : "\\*\\*[1-689][0-9]{0,2}"; number.placeholder = box ? "21" : "**610"; number.title = box ? tr`Zwei bis vier Ziffern, ohne 0 am Anfang` : tr`Zum Beispiel **610`;
+        hint.textContent = box ? tr`Die Nummer, unter der die andere Anlage das Telefon kennt.` : tr`In der Fritzbox unter Telefonie, Telefoniegeräte.`;
+      };
+      choose(phone?.box || "");
       dialog(phone ? tr`Haustelefon bearbeiten` : tr`Haustelefon hinzufügen`, [
-        field("Name", { name: "name", required: true, maxlength: 60, value: phone?.name }),
-        field(tr`Interne Nummer`, { name: "number", required: true, maxlength: 5, pattern: "\\*\\*[1-689][0-9]{0,2}", title: tr`Zum Beispiel **610`, placeholder: "**610", value: phone?.number }, tr`In der Fritzbox unter Telefonie, Telefoniegeräte.`),
+        field("Name", { name: "name", required: true, maxlength: 60, value: phone?.name }), boxPick(config, phone?.box || "", choose), h("label", {}, tr`Interne Nummer`, number, hint),
       ], (form) => {
-        const entry = { id: phone?.id || `t${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), number: form.get("number").trim() };
+        const entry = { id: phone?.id || `t${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), number: form.get("number").trim(), box: form.get("box") || "" };
         const config = now();
         config.phones = phone ? config.phones.map((p) => p.id === phone.id ? entry : p) : [...config.phones, entry];
         return saveDraft(config, noteOr(phone ? tr`Haustelefon geändert` : tr`Haustelefon hinzugefügt`));
@@ -718,8 +776,10 @@
       const config = now();
       return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Anschlüsse`), config.lines.length < 5 && iconButton("plus", tr`Anschluss hinzufügen`, () => lineDialog())), h("ul", { class: "rows items" },
         item(tr`Fritzbox`, config.fritzbox || tr`Noch nicht eingetragen`, iconButton("edit", tr`Adresse der Fritzbox ändern`, boxDialog)),
-        config.lines.map((l) => item(l.name || tr`Anschluss ${l.id}`, tr`Benutzer ${l.user}`, iconButton("edit", tr`Anschluss bearbeiten`, () => lineDialog(l)), iconButton("trash", tr`Anschluss entfernen`, () => drop("lines", l, tr`Anschluss entfernt`), "delete")))),
-        config.lines.length ? null : empty(tr`Ohne Anschluss kommen keine Anrufe an.`));
+        config.boxes.map((x) => item(x.name, x.address, iconButton("edit", tr`Gegenstelle bearbeiten`, () => otherBoxDialog(x)), iconButton("trash", tr`Gegenstelle entfernen`, () => dropBox(x), "delete"))),
+        config.lines.map((l) => item(l.name || tr`Anschluss ${l.id}`, l.box ? tr`Benutzer ${l.user} an ${boxName(config, l.box)}` : tr`Benutzer ${l.user}`, iconButton("edit", tr`Anschluss bearbeiten`, () => lineDialog(l)), iconButton("trash", tr`Anschluss entfernen`, () => drop("lines", l, tr`Anschluss entfernt`), "delete")))),
+        config.lines.length ? null : empty(tr`Ohne Anschluss kommen keine Anrufe an.`),
+        config.boxes.length < 2 ? h("p", { class: "below" }, h("button", { type: "button", class: "btn small", onclick: () => otherBoxDialog() }, icon("plus"), tr`Weitere Gegenstelle`)) : null);
     }
     // ---- Regeln: je Anschluss und Liste ein Ablauf, zu bestimmten Zeiten ein anderer ----
     const CALLERS = { whitelist: "Whitelist", blacklist: "Blacklist", unbekannt: tr`Alle anderen` };
@@ -748,22 +808,46 @@
           h("tbody", {}, Object.entries(CALLERS).map(([list, text]) => h("tr", {}, h("td", {}, text), config.times.map((t) => h("td", {}, config.routes[key][list][t.id] ? flow[config.routes[key][list][t.id]] : h("span", { class: "dim" }, tr`Wie sonst`))), h("td", {}, flow[config.routes[key][list][""]])))))))));
     }
     function timeDialog(entry) {
-      const days = entry?.days || [1, 2, 3, 4, 5, 6, 7];
+      const days = entry?.days || [1, 2, 3, 4, 5, 6, 7], ranges = h("div", { class: "ranges" });
+      const KINDS = { week: tr`Jede Woche`, dates: tr`An bestimmten Tagen`, manual: tr`Von Hand, mit einem Schalter` };
+      const dayBox = (name, text, value) => h("input", { type: "date", name, required: true, min: "2000-01-01", max: "2099-12-31", "aria-label": text, value });
+      function addRange([first, last] = []) {
+        const to = dayBox("last", tr`Letzter Tag`, last), from = dayBox("first", tr`Erster Tag`, first);
+        from.addEventListener("change", () => { if (!to.value || to.value < from.value) to.value = from.value; });
+        const row = h("div", { class: "range" }, from, h("span", {}, tr`bis`), to, iconButton("trash", tr`Zeitraum entfernen`, () => { if (ranges.children.length > 1) row.remove(); }, "delete"));
+        ranges.append(row);
+      }
+      (entry?.ranges?.length ? entry.ranges : [undefined]).forEach((r) => addRange(r));
+      const parts = {
+        week: [h("div", { class: "span" }, field(tr`Von`, { name: "from", type: "time", required: true, value: entry?.from || "22:00" }), field(tr`Bis`, { name: "to", type: "time", required: true, value: entry?.to || "07:00" })),
+          h("fieldset", {}, h("legend", {}, tr`Tage`), h("div", { class: "days" }, [tr`Mo`, tr`Di`, tr`Mi`, tr`Do`, tr`Fr`, tr`Sa`, tr`So`].map((text, i) => h("label", {}, h("input", { type: "checkbox", name: "day", value: i + 1, checked: days.includes(i + 1) }), text)))),
+          h("p", { class: "dim" }, tr`Geht die Zeit über Mitternacht, zählt der Tag, an dem sie beginnt.`)],
+        dates: [ranges, h("button", { type: "button", class: "btn", onclick: () => addRange() }, icon("plus"), tr`Weiterer Zeitraum`), h("p", { class: "dim" }, tr`Gilt an beiden Tagen und dazwischen, jeweils rund um die Uhr.`)],
+        manual: [h("p", { class: "dim" }, tr`Nach dem Veröffentlichen steht der Schalter auf der Übersicht. Umlegen wirkt sofort und braucht keinen Code.`)],
+      };
+      const boxes = Object.entries(parts).map(([kind, content]) => [kind, h("fieldset", { class: "kind-box" }, content)]);
+      const choose = (kind) => { for (const [k, box] of boxes) { box.hidden = box.disabled = k !== kind; } }; // disabled: ausgeblendete Pflichtfelder hielten das Speichern auf
+      choose(entry?.kind || "week");
       dialog(entry ? tr`Zeit bearbeiten` : tr`Zeit hinzufügen`, [
         field("Name", { name: "name", required: true, maxlength: 60, placeholder: tr`Zum Beispiel Nacht`, value: entry?.name }),
-        h("div", { class: "span" }, field(tr`Von`, { name: "from", type: "time", required: true, value: entry?.from || "22:00" }), field(tr`Bis`, { name: "to", type: "time", required: true, value: entry?.to || "07:00" })),
-        h("fieldset", {}, h("legend", {}, tr`Tage`), h("div", { class: "days" }, [tr`Mo`, tr`Di`, tr`Mi`, tr`Do`, tr`Fr`, tr`Sa`, tr`So`].map((text, i) => h("label", {}, h("input", { type: "checkbox", name: "day", value: i + 1, checked: days.includes(i + 1) }), text)))),
-        h("p", { class: "dim" }, tr`Geht die Zeit über Mitternacht, zählt der Tag, an dem sie beginnt. Bei Überschneidungen gilt die obere.`),
+        h("label", {}, tr`Wann`, h("select", { name: "kind", onchange: (e) => choose(e.target.value) }, Object.entries(KINDS).map(([kind, text]) => h("option", { value: kind, selected: kind === (entry?.kind || "week") }, text)))),
+        boxes.map(([, box]) => box),
+        h("p", { class: "dim" }, tr`Bei Überschneidungen gilt die obere.`),
       ], (form) => {
-        const value = { id: entry?.id || `z${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), days: form.getAll("day").map(Number), from: form.get("from").slice(0, 5), to: form.get("to").slice(0, 5) };
+        const kind = form.get("kind"), lasts = form.getAll("last");
+        const value = { id: entry?.id || `z${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), kind,
+          ...(kind === "week" ? { days: form.getAll("day").map(Number), from: form.get("from").slice(0, 5), to: form.get("to").slice(0, 5) } : kind === "dates" ? { ranges: form.getAll("first").map((first, i) => [first, lasts[i]]).sort((a, b) => a[0] < b[0] ? -1 : 1) } : {}) };
         const config = now();
-        config.times = entry ? config.times.map((t) => t.id === entry.id ? value : t) : [...config.times, value];
+        // Was seltener gilt, kommt nach oben, sonst ueberstimmte die Nacht den Feiertag
+        const rank = (t) => ["manual", "dates", "week"].indexOf(t.kind);
+        if (entry && entry.kind === kind) config.times = config.times.map((t) => t.id === entry.id ? value : t);
+        else { config.times = config.times.filter((t) => t.id !== value.id); const at = config.times.findIndex((t) => rank(t) > rank(value)); config.times.splice(at < 0 ? config.times.length : at, 0, value); }
         return saveDraft(config, noteOr(entry ? tr`Zeit geändert` : tr`Zeit hinzugefügt`));
       }, { label: tr`Als Entwurf speichern` });
     }
     // ---- Ablauf-Editor ----
     const newId = () => `a${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`;
-    function open(flow, fresh) { editing = { flow, before: fresh ? "" : JSON.stringify(flow), problems: [] }; editor(); scrollTo(0, 0); body.querySelector("[name=flow-name]").focus({ preventScroll: true }); inspect(); }
+    function open(flow, fresh) { editing = { flow, before: fresh ? "" : JSON.stringify(flow), problems: [], hints: [], cases: [] }; if (trial) { trial.result = null; trial.when.flow = trial.when.flow && flow.id; } editor(); scrollTo(0, 0); body.querySelector("[name=flow-name]").focus({ preventScroll: true }); inspect(); }
     const openFlow = (id) => open(now().flows.find((f) => f.id === id));
     const freeName = (name) => { const used = now().flows.map((f) => f.name); let out = name, n = 2; while (used.includes(out)) out = `${name} ${n++}`; return out.slice(0, 60); };
     const copyFlow = (id) => { const flow = now().flows.find((f) => f.id === id); open({ ...flow, id: newId(), name: freeName(tr`${flow.name.slice(0, 48)}, Kopie`) }, true); };
@@ -797,15 +881,60 @@
       const mine = ++inspected, box = body.querySelector(".verdict"); if (box) box.dataset.state = "busy";
       inspectTimer = setTimeout(async () => {
         if (!editing || gone) return;
-        try { const d = await request("/api/config/check", { value: merged() }); if (mine === inspected && editing && !gone) { editing.problems = d.problems; verdict(); } } catch (err) { if (mine === inspected && !gone) { editing.problems = [err.message]; verdict(); } }
+        try { const d = await request("/api/config/check", { value: merged() }); if (mine === inspected && editing && !gone) { editing.problems = d.problems; editing.hints = d.hints; verdict(); if (trial?.result) tryOut(); } } catch (err) { if (mine === inspected && !gone) { editing.problems = [err.message]; verdict(); } }
       }, 350);
     }
     function verdict() {
       const box = body.querySelector(".verdict"); if (!box) return; const bad = editing.problems; box.dataset.state = bad.length ? "bad" : "good";
-      box.replaceChildren(...(bad.length ? [h("ul", { class: "problems" }, bad.map((x) => h("li", {}, x)))] : [h("span", {}, tr`Alles in Ordnung`)]));
+      box.replaceChildren(...(bad.length ? [h("ul", { class: "problems" }, bad.map((x) => h("li", {}, x)))] : [h("span", {}, editing.hints.length ? tr`In Ordnung, aber:` : tr`Alles in Ordnung`), hintList(editing.hints)].filter(Boolean)));
       body.querySelector(".editor-save").disabled = bad.length > 0;
     }
-    const merged = () => { const config = now(), i = config.flows.findIndex((f) => f.id === editing.flow.id); if (i < 0) config.flows.push(editing.flow); else config.flows[i] = editing.flow; return config; };
+    const merged = () => { const config = now(), i = config.flows.findIndex((f) => f.id === editing.flow.id); if (i < 0) config.flows.push(editing.flow); else config.flows[i] = editing.flow; config.cases.push(...editing.cases); return config; };
+    const hintList = (hints) => hints.length ? h("ul", { class: "hints" }, hints.map((x) => h("li", {}, x))) : null;
+    // ---- Probelauf: geht den Ablauf fuer einen gedachten Anruf durch ----
+    async function tryOut() {
+      const mine = trial, asked = ++trial.asked;
+      try { const d = await request("/api/config/try", { value: merged(), when: trial.when }); if (trial !== mine || asked !== trial.asked || !editing || gone) return; trial.result = d; trial.error = ""; }
+      catch (err) { if (trial !== mine || asked !== trial.asked || !editing || gone) return; trial.error = err.message; trial.result = null; }
+      showTrial();
+    }
+    function showTrial() {
+      const box = body.querySelector(".trial-result"); if (!box) return;
+      const { result, error } = trial, ran = new Set((result?.trace || []).filter((t) => t.flow === editing.flow.id).map((t) => t.key));
+      body.querySelectorAll(".block").forEach((el) => el.classList.toggle("ran", ran.has(el.dataset.key)));
+      box.replaceChildren(...(error ? [h("p", { class: "error" }, error)] : result ? [h("p", {}, h("strong", {}, tr`Ergebnis: ${result.text}`)), h("ol", { class: "trace" }, result.trace.map((t) => h("li", {}, t.text))),
+        h("button", { type: "button", class: "btn", onclick: caseDialog }, icon("check"), tr`Als Prüffall merken`)] : []));
+    }
+    function caseDialog() {
+      const when = structuredClone(trial.when), { outcome, text } = trial.result;
+      dialog(tr`Als Prüffall merken`, [field("Name", { name: "name", required: true, maxlength: 60, placeholder: tr`Zum Beispiel: Im Urlaub klingelt nichts` }), h("p", {}, tr`Erwartet wird: ${text}`), h("p", { class: "dim" }, tr`Kommt später etwas anderes heraus, warnt Kerberos vor dem Veröffentlichen. Gespeichert wird er zusammen mit dem Ablauf.`)],
+        async (form) => { editing.cases.push({ id: newId(), name: form.get("name").trim().replace(/\s+/g, " "), when, expect: outcome }); inspect(); toast(tr`Gemerkt, bitte den Ablauf noch speichern`); }, { label: tr`Merken` });
+    }
+    function trialPanel(config) {
+      const pad = (n) => String(n).padStart(2, "0"), d = new Date();
+      if (!trial) trial = { open: false, asked: 0, result: null, error: "", when: { list: "unbekannt", line: "1", at: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`, manual: [], keys: "", phones: "noanswer", dice: 50, flow: "" } };
+      const w = trial.when, set = (key, value) => { w[key] = value; if (trial.result || trial.error) tryOut(); };
+      if (config.lines.length && !config.lines.some((l) => String(l.id) === w.line)) w.line = String(config.lines[0].id);
+      const choice = (label, key, options) => h("label", {}, label, h("select", { onchange: (e) => set(key, e.target.value) }, options.map(([value, text]) => h("option", { value, selected: value === w[key] }, text))));
+      const switches = config.times.filter((t) => t.kind === "manual"), dice = inSteps(config.flows.flatMap((f) => [...f.steps, ...f.end]), (s) => s.type === "switch" && s.by === "random");
+      const box = h("details", { class: "panel trial", open: trial.open, ontoggle: () => { trial.open = box.open; } }, h("summary", {}, tr`Ausprobieren`, h("small", { class: "dim" }, tr`Was erlebt ein Anrufer, ohne anzurufen`)),
+        h("div", { class: "fields" }, choice(tr`Anrufer`, "list", Object.entries(CALLERS)), config.lines.length > 1 && choice(tr`Angerufene Nummer`, "line", config.lines.map((l) => [String(l.id), l.name || tr`Anschluss ${l.id}`])),
+          h("label", {}, tr`Zeitpunkt`, h("input", { type: "datetime-local", required: true, value: w.at, onchange: (e) => { if (e.target.value) set("at", e.target.value.slice(0, 16)); } })),
+          choice(tr`Haustelefone`, "phones", [["noanswer", tr`Niemand hebt ab`], ["answered", tr`Jemand hebt ab`], ["busy", tr`Besetzt`]]),
+          h("label", {}, tr`Gedrückte Tasten`, h("input", { inputmode: "tel", maxlength: 20, pattern: "[0-9*#]*", autocomplete: "off", placeholder: "12", value: w.keys, onchange: (e) => set("keys", e.target.value.replace(/[^0-9*#]/g, "")) })),
+          dice && h("label", {}, tr`Zufallszahl (1 bis 100)`, h("input", { type: "number", min: 1, max: 100, value: w.dice, onchange: (e) => set("dice", Math.min(100, Math.max(1, Math.round(Number(e.target.value)) || 1))) })),
+          choice(tr`Beginnt mit`, "flow", [["", tr`Ablauf nach den Regeln`], [editing.flow.id, tr`diesem Ablauf`]]),
+          switches.map((t) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: w.manual.includes(t.id), onchange: (e) => set("manual", e.target.checked ? [...w.manual, t.id] : w.manual.filter((id) => id !== t.id)) }), tr`Schalter „${t.name}“ an`)),
+          h("button", { type: "button", class: "primary", onclick: tryOut }, icon("play"), tr`Durchspielen`)),
+        h("div", { class: "trial-result", role: "status", "aria-live": "polite" }), h("p", { class: "dim" }, tr`Der Probelauf misst keine Zeit. Die Höchstdauer wirkt nur, wo es sonst kein Ende gäbe.`));
+      return box;
+    }
+    function casesPanel() {
+      const config = now(), change = (cases, note) => saveDraft({ ...config, cases }, noteOr(note)).catch((err) => toast(err.message));
+      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Prüffälle`)), data.cases.length ? h("ul", { class: "rows items" }, data.cases.map((c) => h("li", {}, h("div", { class: "who" }, h("strong", {}, c.name), h("span", {}, c.when), h("span", { class: "line" }, h("span", { class: `lamp ${c.fine ? "on" : ""}` }), c.text)),
+        h("div", { class: "tools" }, !c.fine && c.got && iconButton("check", tr`Neues Ergebnis ist richtig`, () => change(config.cases.map((x) => x.id === c.id ? { ...x, expect: c.got } : x), tr`Prüffall geändert`)),
+          iconButton("trash", tr`Prüffall löschen`, () => change(config.cases.filter((x) => x.id !== c.id), tr`Prüffall gelöscht`), "delete"))))) : empty(tr`Im Ablauf-Editor unter Ausprobieren merkst du dir, was bei einem Anruf herauskommen soll. Kerberos prüft das vor jedem Veröffentlichen.`));
+    }
     const closeEditor = () => { clearTimeout(inspectTimer); editing = null; hushTone(); fill(); scrollTo(0, 0); };
     function editor() {
       const config = now(), { flow } = editing; let dragged = null;
@@ -883,11 +1012,11 @@
       } }, tr`Als Entwurf speichern`);
       body.replaceChildren(h("section", { class: "panel editor-bar" }, h("div", { class: "fields" }, h("label", {}, tr`Name des Ablaufs`, h("input", { name: "flow-name", maxlength: 60, autocomplete: "off", value: flow.name, oninput: (e) => { flow.name = e.target.value.trim(); changed(); } })),
         check(tr`Höchstdauer begrenzen`, flow.limit > 0 || flow.limit === null, (v) => { flow.limit = v ? 600 : 0; if (!v) flow.end = []; }), flow.limit !== 0 && number(tr`Höchstdauer (Sekunden)`, flow, "limit", 30, 3600)),
-      h("div", { class: "tools" }, h("button", { type: "button", class: "btn", onclick: () => JSON.stringify(flow) === editing.before ? closeEditor() : dialog(tr`Änderungen verwerfen?`, h("p", {}, tr`Was du an „${flow.name}“ geändert hast, geht verloren.`), async () => closeEditor(), { label: tr`Verwerfen`, danger: true }) }, tr`Schließen`), save),
+      h("div", { class: "tools" }, h("button", { type: "button", class: "btn", onclick: () => JSON.stringify(flow) === editing.before && !editing.cases.length ? closeEditor() : dialog(tr`Änderungen verwerfen?`, h("p", {}, tr`Was du an „${flow.name}“ geändert hast, geht verloren.`), async () => closeEditor(), { label: tr`Verwerfen`, danger: true }) }, tr`Schließen`), save),
       h("div", { class: "verdict", role: "status", "aria-live": "polite" })),
-      h("div", { class: "canvas", "data-scroll": "editor", tabindex: -1 }, blocks(flow.steps, "b", false), h("p", { class: "dim" }, tr`Danach legt die Anlage auf.`),
+      h("div", { class: "canvas", "data-scroll": "editor", tabindex: -1 }, trialPanel(config), blocks(flow.steps, "b", false), h("p", { class: "dim" }, tr`Danach legt die Anlage auf.`),
         flow.limit !== 0 && h("section", { class: "panel limit" }, h("header", {}, h("h2", {}, tr`Wenn die Höchstdauer erreicht ist`, h("small", { class: "dim" }, tr`Gilt nicht, während das Haustelefon klingelt oder jemand spricht. Ohne Baustein legt die Anlage auf.`))), blocks(flow.end, "e", false))));
-      verdict();
+      verdict(); showTrial();
     }
 
     // ---- Wiedergabelisten ----
@@ -997,7 +1126,7 @@
     function phonesPanel() {
       const config = now();
       return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Haustelefone`), iconButton("plus", tr`Haustelefon hinzufügen`, () => phoneDialog())), h("ul", { class: "rows items" },
-        config.phones.map((p) => item(p.name, p.number, iconButton("edit", tr`Haustelefon bearbeiten`, () => phoneDialog(p)), config.phones.length > 1 && iconButton("trash", tr`Haustelefon entfernen`, () => drop("phones", p, tr`Haustelefon entfernt`), "delete")))));
+        config.phones.map((p) => item(p.name, p.box ? tr`${p.number} an ${boxName(config, p.box)}` : p.number, iconButton("edit", tr`Haustelefon bearbeiten`, () => phoneDialog(p)), config.phones.length > 1 && iconButton("trash", tr`Haustelefon entfernen`, () => drop("phones", p, tr`Haustelefon entfernt`), "delete")))));
     }
 
     // Zeilenweiser Vergleich je Abschnitt
@@ -1014,7 +1143,7 @@
       return out.length ? h("ul", { class: "changes" }, out) : h("p", { class: "dim" }, tr`Der Entwurf gleicht der aktiven Version.`);
     }
     function publishDialog() {
-      dialog(tr`Entwurf veröffentlichen?`, [h("p", {}, tr`Die Änderungen gelten ab dem nächsten Anruf. Die jetzige Version bleibt erhalten und lässt sich zurückholen. Bei geänderten Anschlüssen wartet Kerberos bis zu 20 Sekunden auf die Anmeldung an der Fritzbox.`),
+      dialog(tr`Entwurf veröffentlichen?`, [h("p", {}, tr`Die Änderungen gelten ab dem nächsten Anruf. Die jetzige Version bleibt erhalten und lässt sich zurückholen. Bei geänderten Anschlüssen wartet Kerberos bis zu 20 Sekunden auf die Anmeldung.`), hintList(data.hints),
         h("label", {}, "TOTP-Code", h("input", { name: "code", class: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9 ]{6,7}", maxlength: 7, required: true }))],
       (form) => send("publish", { code: form.get("code") }, tr`Veröffentlicht, gilt ab dem nächsten Anruf`), { label: tr`Veröffentlichen` }).querySelector("[name=code]").focus();
     }
@@ -1028,9 +1157,9 @@
       body.replaceChildren(draft ? h("section", { class: "panel draft" }, h("header", {}, h("h2", {}, tr`Entwurf, noch nicht aktiv`, h("small", { class: "dim" }, [draft.note, draft.user, when(draft.time)].filter(Boolean).join(" · "))),
         h("div", { class: "tools" }, h("button", { type: "button", class: "btn", onclick: () => dialog(tr`Entwurf verwerfen?`, h("p", {}, tr`Die aktive Version bleibt, wie sie ist.`), () => send("discard", {}, tr`Entwurf verworfen`), { label: tr`Verwerfen`, danger: true }) }, tr`Verwerfen`),
           h("button", { type: "button", class: "primary", "data-right": "publish", disabled: problems.length > 0, onclick: publishDialog }, tr`Veröffentlichen`))),
-      h("div", { class: "area", "data-scroll": "changes", tabindex: 0, role: "region", "aria-label": tr`Änderungen` }, problems.length ? h("ul", { class: "problems" }, problems.map((x) => h("li", {}, x))) : null, difference(active.about, draft.about))) : "",
+      h("div", { class: "area", "data-scroll": "changes", tabindex: 0, role: "region", "aria-label": tr`Änderungen` }, problems.length ? h("ul", { class: "problems" }, problems.map((x) => h("li", {}, x))) : null, hintList(data.hints), difference(active.about, draft.about))) : "",
       h("div", { class: "detail" }, h("div", { class: "stack", "data-scroll": "flows", tabindex: 0, role: "region", "aria-label": tr`Regeln und Abläufe` }, rulesPanel(), flows.map((b) => block(b, iconButton("edit", tr`Ablauf bearbeiten`, () => openFlow(b.flow)), iconButton("copy", tr`Ablauf kopieren`, () => copyFlow(b.flow)), iconButton("trash", tr`Ablauf löschen`, () => dropFlow(b.flow), "delete")))),
-        h("div", { class: "stack", "data-scroll": "general", tabindex: 0, role: "region", "aria-label": tr`Allgemeines und Versionen` }, general.map((b) => b.key === "times" ? timesPanel(b.lines) : b.key === "lines" ? linesPanel() : b.key === "phones" ? phonesPanel() : b.key === "lists" ? listsPanel() : block(b)), mailPanel(), systemPanel(),
+        h("div", { class: "stack", "data-scroll": "general", tabindex: 0, role: "region", "aria-label": tr`Allgemeines und Versionen` }, general.map((b) => b.key === "times" ? timesPanel(b.lines) : b.key === "cases" ? casesPanel() : b.key === "lines" ? linesPanel() : b.key === "phones" ? phonesPanel() : b.key === "lists" ? listsPanel() : block(b)), mailPanel(), systemPanel(),
           h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Versionen`)), h("ul", { class: "rows versions" }, versions.map((v) => h("li", {}, h("div", { class: "who" }, h("strong", {}, `Version ${v.version}`, v.version === active.version ? h("span", { class: "badge whitelist" }, tr`Aktiv`) : null), h("span", {}, when(v.time), v.user && ` · ${v.user}`), v.note && h("span", { class: "note" }, v.note)),
             v.version === active.version ? null : iconButton("undo", tr`Version ${v.version} als Entwurf zurückholen`, () => replacing(() => send("restore", { version: v.version }, tr`Version ${v.version} ist jetzt der Entwurf`))))))))));
     }
@@ -1213,6 +1342,7 @@
   }
 
   // ---- Navigation ohne Neuladen, damit die Wiedergabe weiterläuft ----
+  const switched = h("p", { class: "switched", role: "status", hidden: true });
   const offline = h("p", { class: "offline", role: "alert", hidden: true }), view = h("div");
   const mark = h("span", { class: "mark", "aria-hidden": "true" }), nav = h("nav", { "aria-label": tr`Bereiche` }, mark, Object.entries(VIEWS).map(([path, [text, sign]]) => h("a", { href: path, title: text, "data-right": NEEDS[path] }, icon(sign), h("span", {}, text))));
   const [other, language] = window.KERBEROS_TEXTS ? ["de", "Deutsch"] : ["en", "English"];
@@ -1220,14 +1350,14 @@
   const logout = h("button", { type: "button", class: "logout", title: tr`Abmelden`, onclick: async () => { try { await request("/api/logout", {}); location.assign("/login"); } catch (err) { toast(err.message); } } }, icon("logout"), h("span", {}, tr`Abmelden`));
   document.getElementById("app").append(h("div", { class: "shell" }, h("aside", { class: "side" }, h("div", { class: "brand" }, h("img", { src: "/static/icon.svg", alt: "" }), BRAND), nav,
     source(), logout),
-  h("main", { class: "content" }, offline, view, source())), player);
+  h("main", { class: "content" }, offline, switched, view, source())), player);
   function show(focus, back) {
     leave(); leave = () => {}; follow = () => {};
     const id = (location.pathname.match(/^\/calls\/([\w.-]+)$/) || [])[1], path = id ? "/calls/" : PAGES[location.pathname] && VIEWS[location.pathname] ? location.pathname : "/";
     query = back?.query || ""; filter = back?.filter || ""; line = back?.line || ""; shown = back?.shown || 50;
     nav.querySelectorAll("a").forEach((a) => a.getAttribute("href") === path ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
     document.title = `${VIEWS[path][0]} · ${BRAND}`;
-    view.replaceChildren(); view.classList.remove("fit", "fill");
+    notice(); view.replaceChildren(); view.classList.remove("fit", "fill");
     update = () => {};
     if (id) callPage(view, id);
     else if (path === "/live/") livePage(view);

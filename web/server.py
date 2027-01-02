@@ -35,6 +35,7 @@ import anlage
 import ansagen
 import benutzer
 import post
+import probelauf
 import sprache
 import system
 from lists import LISTS, clean_name, load, normalize, render
@@ -54,19 +55,19 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 PATHS = (*LISTS, "unbekannt")
 MAX_BODY = 4096
-BIG_BODIES = {"/api/config/draft": anlage.MAX_BYTES + 4096, "/api/config/check": anlage.MAX_BYTES + 4096, "/api/sounds/add": ansagen.MAX_WAV * 4 // 3 + 8192,
+BIG_BODIES = {"/api/config/draft": anlage.MAX_BYTES + 4096, "/api/config/check": anlage.MAX_BYTES + 4096, "/api/config/try": anlage.MAX_BYTES + 4096, "/api/sounds/add": ansagen.MAX_WAV * 4 // 3 + 8192,
               "/api/sounds/restore": ansagen.MAX_WAV * 4 // 3 + 8192, "/api/lists/import": anlage.MAX_BYTES}
 # Was ein Benutzer darf. Jede Adresse in GET_RIGHTS und POST_RIGHTS verlangt genau eines davon.
 RIGHTS = {"calls": "Anrufe und Live sehen", "lists": "Anruflisten ändern", "recordings": "Aufnahmen und live hören",
           "delete": "Aufnahmen löschen", "admin": "Verwaltung und Sicherheitsprotokoll", "config": "Einrichtung sehen und Entwürfe ändern",
-          "publish": "Einrichtung veröffentlichen", "users": "Benutzer verwalten"}
-ROLES = {"verwalter": frozenset(RIGHTS), "bedienung": frozenset({"calls", "lists", "recordings"}), "ansicht": frozenset({"calls"})}
+          "publish": "Einrichtung veröffentlichen", "switch": "Schalter umlegen", "users": "Benutzer verwalten"}
+ROLES = {"verwalter": frozenset(RIGHTS), "bedienung": frozenset({"calls", "lists", "recordings", "switch"}), "ansicht": frozenset({"calls"})}
 GET_RIGHTS = (("/api/state", None), ("/api/admin", "admin"), ("/api/live/audio/", "recordings"), ("/api/live", "calls"),
               ("/api/calls/", "calls"), ("/lists/listen.conf", "lists"), ("/recordings/file/", "recordings"),
               ("/api/config/export", "config"), ("/api/backup", "publish"), ("/api/config", "config"),
               ("/api/sounds/file/", "config"), ("/api/sounds", "config"), ("/api/users", "users"))
-POST_RIGHTS = {"/api/logout": None, "/api/logout-all": "admin", "/api/lists": "lists", "/api/lists/import": "publish", "/api/system": "publish", "/api/sounds/restore": "publish", "/api/recordings/delete": "delete",
-               "/api/config/draft": "config", "/api/config/check": "config", "/api/config/discard": "config", "/api/config/restore": "config", "/api/config/publish": "publish",
+POST_RIGHTS = {"/api/logout": None, "/api/logout-all": "admin", "/api/lists": "lists", "/api/switch": "switch", "/api/lists/import": "publish", "/api/system": "publish", "/api/sounds/restore": "publish", "/api/recordings/delete": "delete",
+               "/api/config/draft": "config", "/api/config/check": "config", "/api/config/try": "config", "/api/config/discard": "config", "/api/config/restore": "config", "/api/config/publish": "publish",
                "/api/sounds/add": "config", "/api/sounds/edit": "config", "/api/sounds/delete": "config",
                "/api/mail/save": "publish", "/api/mail/test": "publish",
                "/api/users/invite": "users", "/api/users/role": "users", "/api/users/remove": "users"}
@@ -636,14 +637,17 @@ class Monitor(threading.Thread):
             for found in re.finditer(r"(?m)^\s*fritzbox(\d?)/\S+\s+\S+\s+(\w+)(?:\s*\(exp\.\s*(\d+)s\))?", registration):
                 lines.append({"line": int(found[1] or 1), "registered": found[2] == "Registered", "expires": int(found[3]) if found[3] else None})
             lines.sort(key=lambda entry: entry["line"])
-            ping = re.search(r"fritzbox_monitor_aor/\S+\s+\S+\s+(Avail|Unavail|Unknown|NonQual)\s+(\S+)", contacts)
-            rtt = ping and ping[1] == "Avail" and re.fullmatch(r"[\d.]+", ping[2])
+            pings = {m[1]: m for m in re.finditer(r"(?<!\S)([a-z][a-z0-9-]*)_monitor_aor/\S+\s+\S+\s+(Avail|Unavail|Unknown|NonQual)\s+(\S+)", contacts)}
+            boxes = {name: {"Avail": True, "Unavail": False}.get(m[2]) for name, m in sorted(pings.items(), key=lambda entry: entry[0] != anlage.FRITZBOX)}
+            ping = next((pings[name] for name in boxes), None)
+            rtt = ping and ping[2] == "Avail" and re.fullmatch(r"[\d.]+", ping[3])
             self.value = {
                 "running": running,
                 "registered": bool(lines) and all(entry["registered"] for entry in lines),
                 "lines": lines,
-                "reachable": {"Avail": True, "Unavail": False}.get(ping[1]) if ping else None,
-                "rtt": round(float(ping[2]), 1) if rtt else None,
+                "reachable": False if False in boxes.values() else None if not boxes or None in boxes.values() else True,
+                "boxes": boxes,
+                "rtt": round(float(ping[3]), 1) if rtt else None,
                 # AppDial ist das angerufene Telefon, nicht der Anrufer
                 "active": sum(1 for line in channels.splitlines() if line.count("!") > 6 and line.split("!")[5] != "AppDial"),
             }
@@ -661,7 +665,8 @@ class Monitor(threading.Thread):
 
     def details(self):
         value = self.current(max_age=4)
-        endpoint = self.ask("endpoint") if value["running"] else ""
+        box = next(iter(value["boxes"]), anlage.FRITZBOX)
+        endpoint = self.ask("endpoint", box=box) if value["running"] else ""
         stats = self.ask("channelstats") if value["running"] else ""
         version = self.ask("version") if value["running"] else ""
         uptime = self.ask("uptime") if value["running"] else ""
@@ -674,7 +679,7 @@ class Monitor(threading.Thread):
                                  "sent": int(m[7]), "lostOut": int(m[8])})
         with self.lock:
             samples, changes = list(self.samples), list(reversed(self.changes))
-        return {**value, "server": find(r"Contact:\s+fritzbox_aor/sip:(\S+)", endpoint), "user": find(r"OutAuth:\s+\S+/(\S+)", endpoint),
+        return {**value, "server": find(rf"Contact:\s+{box}_aor/sip:(\S+)", endpoint), "user": find(r"OutAuth:\s+\S+/(\S+)", endpoint),
                 "codecs": [c for c in find(r"\n allow\s+: \(([^)]*)\)", endpoint).split("|") if c],
                 "transport": find(r"Transport:\s+transport-udp\s+(\w+)", endpoint).upper(), "version": find(r"Asterisk (\d[\d.]*)", version),
                 "uptime": int(find(r"System uptime: (\d+)", uptime) or 0), "channels": channels, "samples": samples,
@@ -692,12 +697,19 @@ def known_passwords():
         return None
 
 
+def sound_label():
+    known = texts()
+    return lambda name: known[name][0] if name in known else tr("Ohne Namen") + ", Teil 1" if ansagen.kind(name) == "musik" else name
+
+
 def config_state():
     """Alles fuer die Seite Einrichtung."""
-    current, draft, known, secrets_ = anlage.active(), anlage.draft(), texts(), known_passwords()
-    label = lambda name: known[name][0] if name in known else tr("Ohne Namen") + ", Teil 1" if ansagen.kind(name) == "musik" else name
+    current, draft, secrets_, label = anlage.active(), anlage.draft(), known_passwords(), sound_label()
+    shown = (draft or current or {}).get("config")
+    fine = shown is not None and not anlage.check(shown)
     view = lambda entry: entry and {**entry, "about": anlage.describe(entry["config"], label)}
     return {"active": view(current), "draft": view(draft), "problems": anlage.problems(draft["config"], secrets_) if draft else [], "passwords": secrets_ or [],
+            "hints": probelauf.hints(shown) if fine else [], "cases": probelauf.cases(shown) if fine else [],
             "sounds": [{k: s[k] for k in ("name", "label", "kind", "notice")} for s in sound_list() if s["kind"] in ("ansage", "spot", "musik")],
             "mail": post.view(), "system": {**system.settings(), "countries": list(system.COUNTRIES), "keeps": system.KEEP},
             "versions": [{**{k: v[k] for k in ("version", "time", "user")}, "note": tr(v["note"]) if v["note"] == "Grundeinrichtung" else v["note"]} for v in anlage.versions()]}
@@ -743,7 +755,7 @@ def change_config(action, form, account, confirm):
     answer = agent(wait=50, **request)
     if answer["state"] == "failed":
         names = ", ".join(answer.get("missing") or [])
-        raise NotApplied((tr("Die Fritzbox hat die Anmeldung nicht angenommen: {0}. Bitte Adresse, Benutzername und Kennwort prüfen. ", names) if names else
+        raise NotApplied((tr("Die Anmeldung wurde nicht angenommen: {0}. Bitte Adresse, Benutzername und Kennwort prüfen. ", names) if names else
                           tr("Asterisk hat die neue Einrichtung nicht übernommen. ")) + (tr("Die vorige läuft weiter.") if answer.get("restored") else tr("Auch die vorige ließ sich nicht wiederherstellen, bitte ins Container-Log sehen.")))
     if answer["state"] != "ok":
         raise UserError(tr(CONFIG_ANSWERS[answer["state"]]))
@@ -759,6 +771,11 @@ def flow_facts(config):
     return {"flows": flows, "ways": {key: flows[choice[""]]["name"] for key, choice in config["routes"]["default"].items()}}
 
 
+def switch_list(config):
+    until = anlage.switches(config)
+    return [{"id": t["id"], "name": t["name"], "until": until[t["id"]]} for t in config["times"] if t["id"] in until]
+
+
 def state(account):
     data, may, current = load(), account.rights, anlage.active()
     chosen = system.settings()
@@ -770,6 +787,8 @@ def state(account):
         "month": month(os.stat(CALLS).st_mtime_ns, time.time() // 3600) if "calls" in may and os.path.exists(CALLS) else [],
         "status": MONITOR.current(),
         "recordings": recordings()[:MAX_ROWS] if "recordings" in may else [],
+        "switches": switch_list(current["config"]) if current else [],
+        "boxes": {"fritzbox": "Fritzbox", **({box["id"]: box["name"] for box in current["config"]["boxes"]} if current else {})},
         "ready": bool(current and current["config"]["lines"]),
         "lines": {line["id"]: line["name"] for line in current["config"]["lines"] if line["name"]} if current else {},
         **(flow_facts(current["config"]) if current else {"flows": {}, "ways": {}}),
@@ -1462,6 +1481,16 @@ class Handler(BaseHTTPRequestHandler):
                 before = load()
                 import_lists(form)
                 self.audit("list-change", **list_difference(before, load()))
+            elif self.path == "/api/switch":
+                current, name, until = anlage.active(), form.get("id"), form.get("until")
+                names = {t["id"]: t["name"] for t in current["config"]["times"] if t["kind"] == "manual"} if current else {}
+                if not isinstance(name, str) or name not in names:
+                    raise UserError(tr("Diesen Schalter gibt es nicht mehr."))
+                if not anlage.until_ok(until):
+                    raise UserError(tr("Der Zeitpunkt muss in der Zukunft liegen, höchstens ein Jahr."))
+                agent(switch=name, until=until)
+                end = "" if until in (0, anlage.FOREVER) else datetime.fromtimestamp(until).strftime(", %Y-%m-%d %H:%M")
+                self.try_audit("switch", target=f"{'+' if until else '-'}{names[name]}{end}")
             elif self.path == "/api/system":
                 value = form.get("value")
                 if not system.check(value):
@@ -1519,7 +1548,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(200, config_state())
             elif self.path == "/api/config/check":
                 value = anlage.upgrade(form.get("value"))
-                return self.json(200, {"problems": anlage.check(value) or anlage.problems(value)})
+                bad = anlage.check(value)
+                return self.json(200, {"problems": bad or anlage.problems(value), "hints": [] if bad else probelauf.hints(value)})
+            elif self.path == "/api/config/try":
+                value, when = anlage.upgrade(form.get("value")), form.get("when")
+                bad = anlage.check(value)
+                if bad:
+                    raise UserError(" ".join(bad[:3]))
+                if not anlage.when_ok(when) or when["flow"] not in {"", *(f["id"] for f in value["flows"])}:
+                    raise UserError(tr("Bitte Zeitpunkt und Tasten prüfen."))
+                trace = probelauf.run(value, when)
+                found = probelauf.outcome(trace)
+                return self.json(200, {"trace": probelauf.told(value, trace, sound_label()), "outcome": found, "text": probelauf.told_outcome(value, found)})
             else:
                 action = self.path.rpartition("/")[2]
                 try:

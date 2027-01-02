@@ -90,18 +90,25 @@ notice = json.loads(text)["name"]
 # Uses every application of the dialplan that the helper looks for before publishing
 config = json.loads(ask("/api/config/export")[1])
 config["lists"] = [{"id": "liste", "name": "Liste", "order": "shuffle", "first": False, "items": [[notice]], "inserts": []}]
+config["times"] = [{"id": "urlaub", "name": "Urlaub", "kind": "manual"}]
 config["flows"].append({"id": "test", "name": "Test", "limit": 60, "end": [], "steps": [
     {"type": "say", "sounds": [notice]}, {"type": "record"}, {"type": "play", "list": "liste", "amount": "pieces", "count": 1},
     {"type": "switch", "by": "random", "ways": [{"when": 50, "steps": []}], "else": [{"type": "hangup"}]},
     {"type": "menu", "sound": notice, "seconds": 5, "tries": 2, "fallback": "", "keys": {"1": [{"type": "back"}]}, "wrong": [], "none": [
         {"type": "ring", "phones": ["haustelefon"], "seconds": 20, "list": "liste", "busy": [{"type": "hangup"}]},
         {"type": "say", "sounds": [notice]}, {"type": "voicemail", "seconds": 60}]}]})
-config["routes"]["default"]["blacklist"] = {"": "test"}
+config["routes"]["default"]["blacklist"] = {"": "test", "urlaub": "direkt"}
+when = {"list": "blacklist", "line": "1", "at": "2027-08-02T10:00", "manual": [], "keys": "", "phones": "noanswer", "dice": 1, "flow": ""}
+status, text = ask("/api/config/try", data={"value": config, "when": when})
+check("trial run", status == 200 and json.loads(text)["outcome"] == {"ends": "voicemail", "rings": ["haustelefon"], "recorded": True}, text)
+config["cases"] = [{"id": "fall", "name": "Fall", "when": when, "expect": json.loads(text)["outcome"]}]
 status, text = ask("/api/config/draft", data={"stamp": "", "value": config, "note": "Test"})
 check("draft", status == 200 and not json.loads(text)["problems"], text)
 stamp = json.loads(text)["draft"]["stamp"]
 status, text = ask("/api/config/publish", data={"stamp": stamp, "code": code(secret)})
 check("published and loaded by Asterisk", status == 200 and json.loads(text)["active"]["version"] == 2, text)
+status, text = ask("/api/switch", data={"id": "urlaub", "until": int(time.time()) + 600})
+check("switch turned on", status == 200 and json.loads(text)["switches"][0]["until"] > time.time(), text)
 status, text = ask("/api/backup")
 check("backup", status == 200 and text.startswith("PK") and f"ansagen/{notice}.g722" in text, text[:200])
 print("all fine")
