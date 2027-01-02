@@ -205,6 +205,10 @@ main.content { min-width: 0; width: 100%; max-width: 1400px; margin: 0 auto; pad
 .check input { width: auto; min-height: 24px; accent-color: var(--accent); }
 .verdict { grid-column: 1 / -1; min-height: 1.5rem; } .verdict .problems { margin: 0; }
 .verdict[data-state="good"] { color: var(--good); } .verdict[data-state="busy"] { opacity: .6; }
+.hints { margin: .3rem 0 .8rem; padding-left: 1.2rem; color: var(--info); } .verdict .hints { margin-bottom: 0; }
+.trial { margin-bottom: 1.25rem; padding: .8rem 1rem; } .trial summary { cursor: pointer; font-weight: 650; } .trial summary small { margin-left: .6rem; font-weight: 400; }
+.trial > .fields { margin-top: .8rem; } .trace { margin: .6rem 0; padding-left: 1.6rem; } .trace li { padding: .12rem 0; overflow-wrap: anywhere; }
+.block.ran { outline: 2px solid var(--accent); outline-offset: 1px; }
 .canvas { padding: 1.25rem 0; } .canvas > .dim { margin-top: .8rem; }
 .blocks { display: grid; gap: .7rem; grid-template-columns: minmax(0, 1fr); }
 .block { position: relative; padding: .5rem .9rem .9rem; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--musik); border-radius: var(--radius); }

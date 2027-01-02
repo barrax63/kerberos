@@ -6,7 +6,7 @@ LABEL org.opencontainers.image.title="kerberos-web" \
       org.opencontainers.image.description="Kerberos, web UI for the asterisk stack"
 
 WORKDIR /app
-COPY server.py anlage.py ansagen.py benutzer.py lists.py post.py sprache.py system.py en.json ./
+COPY server.py anlage.py ansagen.py benutzer.py lists.py post.py probelauf.py sprache.py system.py en.json ./
 COPY static ./static
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1

@@ -48,6 +48,7 @@ DEFAULT = {
     "phones": [{"id": "haustelefon", "name": "Haustelefon", "number": "**610"}],
     "lists": [],  # Wiedergabelisten, siehe lists_problems()
     "times": [],
+    "cases": [],  # Prueffaelle, siehe probelauf.py
     # Je Anschluss ("default": alle ohne eigene Regel) und Liste: {"": Ablauf, Zeit: abweichender Ablauf}
     "routes": {"default": {"whitelist": {"": "direkt"}, "blacklist": {"": "abweisen"}, "unbekannt": {"": "direkt"}}},
     "flows": [
@@ -230,6 +231,35 @@ def times_problems(config):
     return problems
 
 
+WHEN = {"list", "line", "at", "manual", "keys", "phones", "dice", "flow"}
+
+
+def when_ok(when):
+    """Lage eines gedachten Anrufs. Kennzeichen duerfen ins Leere zeigen, geloeschte Schalter sind aus."""
+    def moment(value):
+        try:
+            return matches(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}", value) and bool(datetime.fromisoformat(value))
+        except ValueError:
+            return False
+    return (isinstance(when, dict) and set(when) == WHEN and isinstance(when["list"], str) and when["list"] in ROUTES and matches(r"[1-9]", when["line"]) and moment(when["at"])
+            and isinstance(when["manual"], list) and len(when["manual"]) <= 10 and all(matches(ID, m) for m in when["manual"]) and matches(r"[0-9*#]{0,20}", when["keys"])
+            and isinstance(when["phones"], str) and when["phones"] in ("answered", "noanswer", "busy") and whole(when["dice"], 1, 100) and (when["flow"] == "" or matches(ID, when["flow"])))
+
+
+def cases_problems(config):
+    cases = config["cases"]
+    need(isinstance(cases, list) and len(cases) <= 30, tr("Prüffälle: Aufbau ungültig."))
+    for case in cases:
+        fields(case, {"id", "name", "when", "expect"}, tr("Prüffall"))
+        need(matches(ID, case["id"]) and name_ok(case["name"]), tr("Prüffall: Name ungültig."))
+        expect = case["expect"]
+        fields(expect, {"ends", "rings", "recorded"}, tr("Prüffall"))
+        need(when_ok(case["when"]) and expect["ends"] in ("talk", "voicemail", "hangup") and type(expect["recorded"]) is bool
+             and isinstance(expect["rings"], list) and len(expect["rings"]) <= 20 and all(matches(ID, p) for p in expect["rings"]), tr("Prüffälle: Aufbau ungültig."))
+    need(len({case["id"] for case in cases}) == len(cases), tr("Ein Prüffall ist doppelt."))
+    return []
+
+
 def structure(config, sounds):
     problems = []
     fields(config, set(DEFAULT), tr("Einrichtung"))
@@ -246,6 +276,7 @@ def structure(config, sounds):
             problems.append(tr("{0}: Nur interne Nummern wie **610 sind erlaubt, keine Kurzwahlen (**7…).", phone['name']))
     problems += lists_problems(config)
     problems += times_problems(config)
+    problems += cases_problems(config)
     lists = {entry["id"] for entry in config["lists"]}
     used = {s for entry in config["lists"] for s in list_sounds(entry)}
     known = {phone["id"] for phone in phones}
@@ -470,6 +501,42 @@ def unannounced(flow):
     return False
 
 
+def hints(config):
+    """Nach der Voicemail klingelt noch ein Telefon: erlaubt, meistens aber ein vergessenes "Auflegen"."""
+    flows = {flow["id"]: flow for flow in config["flows"]}
+
+    def rings(steps, left):
+        """(klingelt es nach einer Voicemail, kann es mit Voicemail dahinter weitergehen), None statt des zweiten: hier ist Schluss"""
+        found = False
+        for step in steps:
+            kind, branches = step["type"], []
+            if kind == "ring":
+                found |= left
+                branches = [rings(step["busy"], left)]
+            elif kind == "voicemail":
+                left = True
+            elif kind == "repeat":
+                branches = [rings(step["steps"], left)]
+                left = bool(branches[0][1])
+            elif kind == "menu":
+                return found or any(rings(branch, left)[0] for branch in inner(step)), None
+            elif kind == "flow":
+                return found or left and rings(flows[step["flow"]]["steps"], True)[0], None
+            elif kind in ("hangup", "back"):
+                return found, None
+            elif kind == "switch":
+                branches = [rings(branch, left) for branch in (*(way["steps"] for way in step["ways"]), step["else"])]
+                going = [after for _, after in branches if after is not None]
+                if not going:
+                    return found or any(hit for hit, _ in branches), None
+                left = any(going)
+            found |= any(hit for hit, _ in branches)
+        return found, left
+
+    return [tr("{0}: Nach der Voicemail klingelt noch ein Telefon, sobald der Anrufer # drückt oder schweigt. Soll es das nicht, gehört „Auflegen“ dahinter.", flow["name"])
+            for flow in config["flows"] if rings(flow["steps"], False)[0] or rings(flow["end"], False)[0]]
+
+
 def problems(config, known=None):
     """Alles, was gegen eine Veroeffentlichung spricht. known: Kennzeichen vorhandener Kennwoerter."""
     sounds = available()
@@ -499,6 +566,16 @@ def time_text(entry):
         shown = lambda day: date.fromisoformat(day).strftime(tr("%d.%m.%Y"))
         return f"{entry['name']}: " + ", ".join(shown(first) if first == last else tr("{0} bis {1}", shown(first), shown(last)) for first, last in entry["ranges"])
     return tr("{0}: {1} {2} bis {3} Uhr", entry["name"], days_text(entry["days"]), entry["from"], entry["to"])
+
+
+def case_text(config, when):
+    """Die Lage eines gedachten Anrufs in Worten."""
+    names, line = {t["id"]: t["name"] for t in config["times"]}, next((entry for entry in config["lines"] if str(entry["id"]) == when["line"]), None)
+    on, flow = [names[m] for m in when["manual"] if m in names], next((f["name"] for f in config["flows"] if f["id"] == when["flow"]), "")
+    return ", ".join(filter(None, (
+        tr(ROUTES[when["list"]]), line_title(line) if line and len(config["lines"]) > 1 else "", datetime.fromisoformat(when["at"]).strftime(tr("%d.%m.%Y, %H:%M Uhr")),
+        tr("eingeschaltet: {0}", " + ".join(on)) if on else "", tr("Tasten {0}", when["keys"]) if when["keys"] else "",
+        {"answered": tr("jemand hebt ab"), "noanswer": tr("niemand hebt ab"), "busy": tr("besetzt")}[when["phones"]], tr("ab Ablauf „{0}“", flow) if flow else "")))
 
 
 def describe(config, label=lambda name: name):
@@ -570,6 +647,7 @@ def describe(config, label=lambda name: name):
             rules.append([1, f"{tr(text)}: {flows[rule[key]['']]['name']}" + "".join(f", {name}: {flows[rule[key][t]]['name']}" for t, name in times.items() if t in rule[key])])
     out = [{"key": "routes", "title": tr("Zuordnung"), "lines": rules},
            {"key": "times", "title": tr("Zeiten"), "lines": [[0, time_text(t)] for t in config["times"]]},
+           {"key": "cases", "title": tr("Prüffälle"), "lines": [[0, f"{case['name']}: {case_text(config, case['when'])}"] for case in config["cases"]]},
            {"key": "lines", "title": tr("Anschlüsse"), "lines": [[0, "Fritzbox: " + (config["fritzbox"] or tr("noch nicht eingetragen"))]] + [
                [0, line_title(line) + tr(": Benutzer {0}, ", line["user"]) + (tr("Kennwort gespeichert ({0})", line['password'][:4]) if line["password"] else tr("Kennwort fehlt"))]
                for line in config["lines"]]},
@@ -1054,7 +1132,7 @@ def upgrade(config):
         except (KeyError, TypeError, AttributeError):
             pass
     if config.get("schema") == 7 and isinstance(config.get("times"), list):
-        config = {**config, "schema": 8, "times": [{**t, "kind": "week"} if isinstance(t, dict) else t for t in config["times"]]}
+        config = {**config, "schema": 8, "cases": [], "times": [{**t, "kind": "week"} if isinstance(t, dict) else t for t in config["times"]]}
     return config
 
 

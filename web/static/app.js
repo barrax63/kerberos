@@ -634,8 +634,8 @@
 
   // ---- Einrichtung: aktive Version, Entwurf, Versionen ----
   // Der Ablauf, der gerade bearbeitet wird. Bleibt beim Wechsel auf andere Seiten erhalten.
-  let editing = null;
-  addEventListener("beforeunload", (e) => { if (editing && JSON.stringify(editing.flow) !== editing.before) e.preventDefault(); });
+  let editing = null, trial = null;
+  addEventListener("beforeunload", (e) => { if (editing && (JSON.stringify(editing.flow) !== editing.before || editing.cases.length)) e.preventDefault(); });
   // ZIP ohne Kompression, wie Kerberos sie schreibt: {Name: Inhalt}
   function unzip(buffer) {
     const bytes = new Uint8Array(buffer), view = new DataView(buffer), out = {}, broken = () => { throw new Error(tr`Das ist keine Sicherung von Kerberos.`); };
@@ -818,7 +818,7 @@
     }
     // ---- Ablauf-Editor ----
     const newId = () => `a${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`;
-    function open(flow, fresh) { editing = { flow, before: fresh ? "" : JSON.stringify(flow), problems: [] }; editor(); scrollTo(0, 0); body.querySelector("[name=flow-name]").focus({ preventScroll: true }); inspect(); }
+    function open(flow, fresh) { editing = { flow, before: fresh ? "" : JSON.stringify(flow), problems: [], hints: [], cases: [] }; if (trial) { trial.result = null; trial.when.flow = trial.when.flow && flow.id; } editor(); scrollTo(0, 0); body.querySelector("[name=flow-name]").focus({ preventScroll: true }); inspect(); }
     const openFlow = (id) => open(now().flows.find((f) => f.id === id));
     const freeName = (name) => { const used = now().flows.map((f) => f.name); let out = name, n = 2; while (used.includes(out)) out = `${name} ${n++}`; return out.slice(0, 60); };
     const copyFlow = (id) => { const flow = now().flows.find((f) => f.id === id); open({ ...flow, id: newId(), name: freeName(tr`${flow.name.slice(0, 48)}, Kopie`) }, true); };
@@ -852,15 +852,60 @@
       const mine = ++inspected, box = body.querySelector(".verdict"); if (box) box.dataset.state = "busy";
       inspectTimer = setTimeout(async () => {
         if (!editing || gone) return;
-        try { const d = await request("/api/config/check", { value: merged() }); if (mine === inspected && editing && !gone) { editing.problems = d.problems; verdict(); } } catch (err) { if (mine === inspected && !gone) { editing.problems = [err.message]; verdict(); } }
+        try { const d = await request("/api/config/check", { value: merged() }); if (mine === inspected && editing && !gone) { editing.problems = d.problems; editing.hints = d.hints; verdict(); if (trial?.result) tryOut(); } } catch (err) { if (mine === inspected && !gone) { editing.problems = [err.message]; verdict(); } }
       }, 350);
     }
     function verdict() {
       const box = body.querySelector(".verdict"); if (!box) return; const bad = editing.problems; box.dataset.state = bad.length ? "bad" : "good";
-      box.replaceChildren(...(bad.length ? [h("ul", { class: "problems" }, bad.map((x) => h("li", {}, x)))] : [h("span", {}, tr`Alles in Ordnung`)]));
+      box.replaceChildren(...(bad.length ? [h("ul", { class: "problems" }, bad.map((x) => h("li", {}, x)))] : [h("span", {}, editing.hints.length ? tr`In Ordnung, aber:` : tr`Alles in Ordnung`), hintList(editing.hints)].filter(Boolean)));
       body.querySelector(".editor-save").disabled = bad.length > 0;
     }
-    const merged = () => { const config = now(), i = config.flows.findIndex((f) => f.id === editing.flow.id); if (i < 0) config.flows.push(editing.flow); else config.flows[i] = editing.flow; return config; };
+    const merged = () => { const config = now(), i = config.flows.findIndex((f) => f.id === editing.flow.id); if (i < 0) config.flows.push(editing.flow); else config.flows[i] = editing.flow; config.cases.push(...editing.cases); return config; };
+    const hintList = (hints) => hints.length ? h("ul", { class: "hints" }, hints.map((x) => h("li", {}, x))) : null;
+    // ---- Probelauf: geht den Ablauf fuer einen gedachten Anruf durch ----
+    async function tryOut() {
+      const mine = trial, asked = ++trial.asked;
+      try { const d = await request("/api/config/try", { value: merged(), when: trial.when }); if (trial !== mine || asked !== trial.asked || !editing || gone) return; trial.result = d; trial.error = ""; }
+      catch (err) { if (trial !== mine || asked !== trial.asked || !editing || gone) return; trial.error = err.message; trial.result = null; }
+      showTrial();
+    }
+    function showTrial() {
+      const box = body.querySelector(".trial-result"); if (!box) return;
+      const { result, error } = trial, ran = new Set((result?.trace || []).filter((t) => t.flow === editing.flow.id).map((t) => t.key));
+      body.querySelectorAll(".block").forEach((el) => el.classList.toggle("ran", ran.has(el.dataset.key)));
+      box.replaceChildren(...(error ? [h("p", { class: "error" }, error)] : result ? [h("p", {}, h("strong", {}, tr`Ergebnis: ${result.text}`)), h("ol", { class: "trace" }, result.trace.map((t) => h("li", {}, t.text))),
+        h("button", { type: "button", class: "btn", onclick: caseDialog }, icon("check"), tr`Als Prüffall merken`)] : []));
+    }
+    function caseDialog() {
+      const when = structuredClone(trial.when), { outcome, text } = trial.result;
+      dialog(tr`Als Prüffall merken`, [field("Name", { name: "name", required: true, maxlength: 60, placeholder: tr`Zum Beispiel: Im Urlaub klingelt nichts` }), h("p", {}, tr`Erwartet wird: ${text}`), h("p", { class: "dim" }, tr`Kommt später etwas anderes heraus, warnt Kerberos vor dem Veröffentlichen. Gespeichert wird er zusammen mit dem Ablauf.`)],
+        async (form) => { editing.cases.push({ id: newId(), name: form.get("name").trim().replace(/\s+/g, " "), when, expect: outcome }); inspect(); toast(tr`Gemerkt, bitte den Ablauf noch speichern`); }, { label: tr`Merken` });
+    }
+    function trialPanel(config) {
+      const pad = (n) => String(n).padStart(2, "0"), d = new Date();
+      if (!trial) trial = { open: false, asked: 0, result: null, error: "", when: { list: "unbekannt", line: "1", at: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`, manual: [], keys: "", phones: "noanswer", dice: 50, flow: "" } };
+      const w = trial.when, set = (key, value) => { w[key] = value; if (trial.result || trial.error) tryOut(); };
+      if (config.lines.length && !config.lines.some((l) => String(l.id) === w.line)) w.line = String(config.lines[0].id);
+      const choice = (label, key, options) => h("label", {}, label, h("select", { onchange: (e) => set(key, e.target.value) }, options.map(([value, text]) => h("option", { value, selected: value === w[key] }, text))));
+      const switches = config.times.filter((t) => t.kind === "manual"), dice = inSteps(config.flows.flatMap((f) => [...f.steps, ...f.end]), (s) => s.type === "switch" && s.by === "random");
+      const box = h("details", { class: "panel trial", open: trial.open, ontoggle: () => { trial.open = box.open; } }, h("summary", {}, tr`Ausprobieren`, h("small", { class: "dim" }, tr`Was erlebt ein Anrufer, ohne anzurufen`)),
+        h("div", { class: "fields" }, choice(tr`Anrufer`, "list", Object.entries(CALLERS)), config.lines.length > 1 && choice(tr`Angerufene Nummer`, "line", config.lines.map((l) => [String(l.id), l.name || tr`Anschluss ${l.id}`])),
+          h("label", {}, tr`Zeitpunkt`, h("input", { type: "datetime-local", required: true, value: w.at, onchange: (e) => { if (e.target.value) set("at", e.target.value.slice(0, 16)); } })),
+          choice(tr`Haustelefone`, "phones", [["noanswer", tr`Niemand hebt ab`], ["answered", tr`Jemand hebt ab`], ["busy", tr`Besetzt`]]),
+          h("label", {}, tr`Gedrückte Tasten`, h("input", { inputmode: "tel", maxlength: 20, pattern: "[0-9*#]*", autocomplete: "off", placeholder: "12", value: w.keys, onchange: (e) => set("keys", e.target.value.replace(/[^0-9*#]/g, "")) })),
+          dice && h("label", {}, tr`Zufallszahl (1 bis 100)`, h("input", { type: "number", min: 1, max: 100, value: w.dice, onchange: (e) => set("dice", Math.min(100, Math.max(1, Math.round(Number(e.target.value)) || 1))) })),
+          choice(tr`Beginnt mit`, "flow", [["", tr`Ablauf nach den Regeln`], [editing.flow.id, tr`diesem Ablauf`]]),
+          switches.map((t) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: w.manual.includes(t.id), onchange: (e) => set("manual", e.target.checked ? [...w.manual, t.id] : w.manual.filter((id) => id !== t.id)) }), tr`Schalter „${t.name}“ an`)),
+          h("button", { type: "button", class: "primary", onclick: tryOut }, icon("play"), tr`Durchspielen`)),
+        h("div", { class: "trial-result", role: "status", "aria-live": "polite" }), h("p", { class: "dim" }, tr`Der Probelauf misst keine Zeit. Die Höchstdauer wirkt nur, wo es sonst kein Ende gäbe.`));
+      return box;
+    }
+    function casesPanel() {
+      const config = now(), change = (cases, note) => saveDraft({ ...config, cases }, noteOr(note)).catch((err) => toast(err.message));
+      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Prüffälle`)), data.cases.length ? h("ul", { class: "rows items" }, data.cases.map((c) => h("li", {}, h("div", { class: "who" }, h("strong", {}, c.name), h("span", {}, c.when), h("span", { class: "line" }, h("span", { class: `lamp ${c.fine ? "on" : ""}` }), c.text)),
+        h("div", { class: "tools" }, !c.fine && c.got && iconButton("check", tr`Neues Ergebnis ist richtig`, () => change(config.cases.map((x) => x.id === c.id ? { ...x, expect: c.got } : x), tr`Prüffall geändert`)),
+          iconButton("trash", tr`Prüffall löschen`, () => change(config.cases.filter((x) => x.id !== c.id), tr`Prüffall gelöscht`), "delete"))))) : empty(tr`Im Ablauf-Editor unter Ausprobieren merkst du dir, was bei einem Anruf herauskommen soll. Kerberos prüft das vor jedem Veröffentlichen.`));
+    }
     const closeEditor = () => { clearTimeout(inspectTimer); editing = null; hushTone(); fill(); scrollTo(0, 0); };
     function editor() {
       const config = now(), { flow } = editing; let dragged = null;
@@ -938,11 +983,11 @@
       } }, tr`Als Entwurf speichern`);
       body.replaceChildren(h("section", { class: "panel editor-bar" }, h("div", { class: "fields" }, h("label", {}, tr`Name des Ablaufs`, h("input", { name: "flow-name", maxlength: 60, autocomplete: "off", value: flow.name, oninput: (e) => { flow.name = e.target.value.trim(); changed(); } })),
         check(tr`Höchstdauer begrenzen`, flow.limit > 0 || flow.limit === null, (v) => { flow.limit = v ? 600 : 0; if (!v) flow.end = []; }), flow.limit !== 0 && number(tr`Höchstdauer (Sekunden)`, flow, "limit", 30, 3600)),
-      h("div", { class: "tools" }, h("button", { type: "button", class: "btn", onclick: () => JSON.stringify(flow) === editing.before ? closeEditor() : dialog(tr`Änderungen verwerfen?`, h("p", {}, tr`Was du an „${flow.name}“ geändert hast, geht verloren.`), async () => closeEditor(), { label: tr`Verwerfen`, danger: true }) }, tr`Schließen`), save),
+      h("div", { class: "tools" }, h("button", { type: "button", class: "btn", onclick: () => JSON.stringify(flow) === editing.before && !editing.cases.length ? closeEditor() : dialog(tr`Änderungen verwerfen?`, h("p", {}, tr`Was du an „${flow.name}“ geändert hast, geht verloren.`), async () => closeEditor(), { label: tr`Verwerfen`, danger: true }) }, tr`Schließen`), save),
       h("div", { class: "verdict", role: "status", "aria-live": "polite" })),
-      h("div", { class: "canvas", "data-scroll": "editor", tabindex: -1 }, blocks(flow.steps, "b", false), h("p", { class: "dim" }, tr`Danach legt die Anlage auf.`),
+      h("div", { class: "canvas", "data-scroll": "editor", tabindex: -1 }, trialPanel(config), blocks(flow.steps, "b", false), h("p", { class: "dim" }, tr`Danach legt die Anlage auf.`),
         flow.limit !== 0 && h("section", { class: "panel limit" }, h("header", {}, h("h2", {}, tr`Wenn die Höchstdauer erreicht ist`, h("small", { class: "dim" }, tr`Gilt nicht, während das Haustelefon klingelt oder jemand spricht. Ohne Baustein legt die Anlage auf.`))), blocks(flow.end, "e", false))));
-      verdict();
+      verdict(); showTrial();
     }
 
     // ---- Wiedergabelisten ----
@@ -1069,7 +1114,7 @@
       return out.length ? h("ul", { class: "changes" }, out) : h("p", { class: "dim" }, tr`Der Entwurf gleicht der aktiven Version.`);
     }
     function publishDialog() {
-      dialog(tr`Entwurf veröffentlichen?`, [h("p", {}, tr`Die Änderungen gelten ab dem nächsten Anruf. Die jetzige Version bleibt erhalten und lässt sich zurückholen. Bei geänderten Anschlüssen wartet Kerberos bis zu 20 Sekunden auf die Anmeldung an der Fritzbox.`),
+      dialog(tr`Entwurf veröffentlichen?`, [h("p", {}, tr`Die Änderungen gelten ab dem nächsten Anruf. Die jetzige Version bleibt erhalten und lässt sich zurückholen. Bei geänderten Anschlüssen wartet Kerberos bis zu 20 Sekunden auf die Anmeldung an der Fritzbox.`), hintList(data.hints),
         h("label", {}, "TOTP-Code", h("input", { name: "code", class: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9 ]{6,7}", maxlength: 7, required: true }))],
       (form) => send("publish", { code: form.get("code") }, tr`Veröffentlicht, gilt ab dem nächsten Anruf`), { label: tr`Veröffentlichen` }).querySelector("[name=code]").focus();
     }
@@ -1083,9 +1128,9 @@
       body.replaceChildren(draft ? h("section", { class: "panel draft" }, h("header", {}, h("h2", {}, tr`Entwurf, noch nicht aktiv`, h("small", { class: "dim" }, [draft.note, draft.user, when(draft.time)].filter(Boolean).join(" · "))),
         h("div", { class: "tools" }, h("button", { type: "button", class: "btn", onclick: () => dialog(tr`Entwurf verwerfen?`, h("p", {}, tr`Die aktive Version bleibt, wie sie ist.`), () => send("discard", {}, tr`Entwurf verworfen`), { label: tr`Verwerfen`, danger: true }) }, tr`Verwerfen`),
           h("button", { type: "button", class: "primary", "data-right": "publish", disabled: problems.length > 0, onclick: publishDialog }, tr`Veröffentlichen`))),
-      h("div", { class: "area", "data-scroll": "changes", tabindex: 0, role: "region", "aria-label": tr`Änderungen` }, problems.length ? h("ul", { class: "problems" }, problems.map((x) => h("li", {}, x))) : null, difference(active.about, draft.about))) : "",
+      h("div", { class: "area", "data-scroll": "changes", tabindex: 0, role: "region", "aria-label": tr`Änderungen` }, problems.length ? h("ul", { class: "problems" }, problems.map((x) => h("li", {}, x))) : null, hintList(data.hints), difference(active.about, draft.about))) : "",
       h("div", { class: "detail" }, h("div", { class: "stack", "data-scroll": "flows", tabindex: 0, role: "region", "aria-label": tr`Regeln und Abläufe` }, rulesPanel(), flows.map((b) => block(b, iconButton("edit", tr`Ablauf bearbeiten`, () => openFlow(b.flow)), iconButton("copy", tr`Ablauf kopieren`, () => copyFlow(b.flow)), iconButton("trash", tr`Ablauf löschen`, () => dropFlow(b.flow), "delete")))),
-        h("div", { class: "stack", "data-scroll": "general", tabindex: 0, role: "region", "aria-label": tr`Allgemeines und Versionen` }, general.map((b) => b.key === "times" ? timesPanel(b.lines) : b.key === "lines" ? linesPanel() : b.key === "phones" ? phonesPanel() : b.key === "lists" ? listsPanel() : block(b)), mailPanel(), systemPanel(),
+        h("div", { class: "stack", "data-scroll": "general", tabindex: 0, role: "region", "aria-label": tr`Allgemeines und Versionen` }, general.map((b) => b.key === "times" ? timesPanel(b.lines) : b.key === "cases" ? casesPanel() : b.key === "lines" ? linesPanel() : b.key === "phones" ? phonesPanel() : b.key === "lists" ? listsPanel() : block(b)), mailPanel(), systemPanel(),
           h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Versionen`)), h("ul", { class: "rows versions" }, versions.map((v) => h("li", {}, h("div", { class: "who" }, h("strong", {}, `Version ${v.version}`, v.version === active.version ? h("span", { class: "badge whitelist" }, tr`Aktiv`) : null), h("span", {}, when(v.time), v.user && ` · ${v.user}`), v.note && h("span", { class: "note" }, v.note)),
             v.version === active.version ? null : iconButton("undo", tr`Version ${v.version} als Entwurf zurückholen`, () => replacing(() => send("restore", { version: v.version }, tr`Version ${v.version} ist jetzt der Entwurf`))))))))));
     }

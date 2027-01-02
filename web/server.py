@@ -35,6 +35,7 @@ import anlage
 import ansagen
 import benutzer
 import post
+import probelauf
 import sprache
 import system
 from lists import LISTS, clean_name, load, normalize, render
@@ -54,7 +55,7 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 PATHS = (*LISTS, "unbekannt")
 MAX_BODY = 4096
-BIG_BODIES = {"/api/config/draft": anlage.MAX_BYTES + 4096, "/api/config/check": anlage.MAX_BYTES + 4096, "/api/sounds/add": ansagen.MAX_WAV * 4 // 3 + 8192,
+BIG_BODIES = {"/api/config/draft": anlage.MAX_BYTES + 4096, "/api/config/check": anlage.MAX_BYTES + 4096, "/api/config/try": anlage.MAX_BYTES + 4096, "/api/sounds/add": ansagen.MAX_WAV * 4 // 3 + 8192,
               "/api/sounds/restore": ansagen.MAX_WAV * 4 // 3 + 8192, "/api/lists/import": anlage.MAX_BYTES}
 # Was ein Benutzer darf. Jede Adresse in GET_RIGHTS und POST_RIGHTS verlangt genau eines davon.
 RIGHTS = {"calls": "Anrufe und Live sehen", "lists": "Anruflisten ändern", "recordings": "Aufnahmen und live hören",
@@ -66,7 +67,7 @@ GET_RIGHTS = (("/api/state", None), ("/api/admin", "admin"), ("/api/live/audio/"
               ("/api/config/export", "config"), ("/api/backup", "publish"), ("/api/config", "config"),
               ("/api/sounds/file/", "config"), ("/api/sounds", "config"), ("/api/users", "users"))
 POST_RIGHTS = {"/api/logout": None, "/api/logout-all": "admin", "/api/lists": "lists", "/api/switch": "switch", "/api/lists/import": "publish", "/api/system": "publish", "/api/sounds/restore": "publish", "/api/recordings/delete": "delete",
-               "/api/config/draft": "config", "/api/config/check": "config", "/api/config/discard": "config", "/api/config/restore": "config", "/api/config/publish": "publish",
+               "/api/config/draft": "config", "/api/config/check": "config", "/api/config/try": "config", "/api/config/discard": "config", "/api/config/restore": "config", "/api/config/publish": "publish",
                "/api/sounds/add": "config", "/api/sounds/edit": "config", "/api/sounds/delete": "config",
                "/api/mail/save": "publish", "/api/mail/test": "publish",
                "/api/users/invite": "users", "/api/users/role": "users", "/api/users/remove": "users"}
@@ -692,12 +693,19 @@ def known_passwords():
         return None
 
 
+def sound_label():
+    known = texts()
+    return lambda name: known[name][0] if name in known else tr("Ohne Namen") + ", Teil 1" if ansagen.kind(name) == "musik" else name
+
+
 def config_state():
     """Alles fuer die Seite Einrichtung."""
-    current, draft, known, secrets_ = anlage.active(), anlage.draft(), texts(), known_passwords()
-    label = lambda name: known[name][0] if name in known else tr("Ohne Namen") + ", Teil 1" if ansagen.kind(name) == "musik" else name
+    current, draft, secrets_, label = anlage.active(), anlage.draft(), known_passwords(), sound_label()
+    shown = (draft or current or {}).get("config")
+    fine = shown is not None and not anlage.check(shown)
     view = lambda entry: entry and {**entry, "about": anlage.describe(entry["config"], label)}
     return {"active": view(current), "draft": view(draft), "problems": anlage.problems(draft["config"], secrets_) if draft else [], "passwords": secrets_ or [],
+            "hints": probelauf.hints(shown) if fine else [], "cases": probelauf.cases(shown) if fine else [],
             "sounds": [{k: s[k] for k in ("name", "label", "kind", "notice")} for s in sound_list() if s["kind"] in ("ansage", "spot", "musik")],
             "mail": post.view(), "system": {**system.settings(), "countries": list(system.COUNTRIES), "keeps": system.KEEP},
             "versions": [{**{k: v[k] for k in ("version", "time", "user")}, "note": tr(v["note"]) if v["note"] == "Grundeinrichtung" else v["note"]} for v in anlage.versions()]}
@@ -1535,7 +1543,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(200, config_state())
             elif self.path == "/api/config/check":
                 value = anlage.upgrade(form.get("value"))
-                return self.json(200, {"problems": anlage.check(value) or anlage.problems(value)})
+                bad = anlage.check(value)
+                return self.json(200, {"problems": bad or anlage.problems(value), "hints": [] if bad else probelauf.hints(value)})
+            elif self.path == "/api/config/try":
+                value, when = anlage.upgrade(form.get("value")), form.get("when")
+                bad = anlage.check(value)
+                if bad:
+                    raise UserError(" ".join(bad[:3]))
+                if not anlage.when_ok(when) or when["flow"] not in {"", *(f["id"] for f in value["flows"])}:
+                    raise UserError(tr("Bitte Zeitpunkt und Tasten prüfen."))
+                trace = probelauf.run(value, when)
+                found = probelauf.outcome(trace)
+                return self.json(200, {"trace": probelauf.told(value, trace, sound_label()), "outcome": found, "text": probelauf.told_outcome(value, found)})
             else:
                 action = self.path.rpartition("/")[2]
                 try:
