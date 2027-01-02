@@ -92,7 +92,7 @@ config = json.loads(ask("/api/config/export")[1])
 config["lists"] = [{"id": "liste", "name": "Liste", "order": "shuffle", "first": False, "items": [[notice]], "inserts": []}]
 config["times"] = [{"id": "urlaub", "name": "Urlaub", "kind": "manual"}]
 config["flows"].append({"id": "test", "name": "Test", "limit": 60, "end": [], "steps": [
-    {"type": "say", "sounds": [notice]}, {"type": "record"}, {"type": "play", "list": "liste", "amount": "pieces", "count": 1},
+    {"type": "say", "sounds": [notice]}, {"type": "record", "mail": True}, {"type": "play", "list": "liste", "amount": "pieces", "count": 1},
     {"type": "switch", "by": "random", "ways": [{"when": 50, "steps": []}], "else": [{"type": "hangup"}]},
     {"type": "menu", "sound": notice, "seconds": 5, "tries": 2, "fallback": "", "keys": {"1": [{"type": "back"}]}, "wrong": [], "none": [
         {"type": "ring", "phones": ["haustelefon"], "seconds": 20, "list": "liste", "busy": [{"type": "hangup"}]},

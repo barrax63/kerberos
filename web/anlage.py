@@ -36,7 +36,7 @@ MAX_LINES, MAX_BOXES = 5, 2
 # Interne Nummern. **7xx waehlt auf der Fritzbox das Telefonbuch, also nach draussen und auf eigene Kosten.
 # Andere Anlagen: zwei bis vier Ziffern, ohne 0 am Anfang (Amt) und ohne 110, 112 und dergleichen
 INTERNAL, OTHER_INTERNAL = r"\*\*[1-689][0-9]{0,2}", r"\*\*[1-689][0-9]{0,2}|(?!11[0-9]$)[1-9][0-9]{1,3}"
-SCHEMA, KEEP, MAX_BYTES = 8, 50, 200 * 1024
+SCHEMA, KEEP, MAX_BYTES = 9, 50, 200 * 1024
 ROUTES = {"whitelist": "Whitelist", "blacklist": "Blacklist", "unbekannt": "Alle anderen"}
 NOTICES = re.compile(r"record-warning|hinweis-[0-9a-f]{8}")  # Ansagen, die auf die Aufzeichnung hinweisen, siehe ansagen.py
 NOW = "${STRFTIME(,,%s.%3q)}"  # EPOCH mit Bruchteilen, damit ein Spot nicht kurz vor Schluss abbricht
@@ -63,7 +63,7 @@ DEFAULT = {
 }
 
 STEPS = {
-    "say": {"sounds"}, "pause": {"seconds"}, "ring": {"phones", "seconds", "list", "busy"}, "record": set(), "voicemail": {"seconds"},
+    "say": {"sounds"}, "pause": {"seconds"}, "ring": {"phones", "seconds", "list", "busy"}, "record": {"mail"}, "voicemail": {"seconds"},
     "menu": {"sound", "seconds", "tries", "fallback", "keys", "none", "wrong"},
     "play": {"list", "amount", "count"}, "repeat": {"times", "steps"}, "back": set(),
     "switch": {"by", "ways", "else"}, "flow": {"flow"}, "hangup": set(),
@@ -388,6 +388,7 @@ def walk(flow, steps, phones, problems, used, seen, state, depth, looped):
             if not 10 <= step["seconds"] <= 600:
                 problems.append(tr("{0}: Klingeln dauert 10 bis 600 Sekunden.", title))
         elif kind == "record":
+            need(type(step["mail"]) is bool, tr("{0}: Aufzeichnen ungültig.", title))
             if not state["warned"]:
                 problems.append(tr("{0}: Vor der Aufzeichnung muss der Hinweis darauf laufen.", title))
             if state["record"] or looped:
@@ -521,30 +522,33 @@ def unannounced(flow):
 
 
 def hints(config):
-    """Nach der Voicemail klingelt noch ein Telefon: erlaubt, meistens aber ein vergessenes "Auflegen"."""
+    """Erlaubt, aber vielleicht nicht gewollt: Nach der Voicemail klingelt noch ein Telefon, oder ein Gespraech geht per E-Mail raus."""
     flows = {flow["id"]: flow for flow in config["flows"]}
 
-    def rings(steps, left):
-        """(klingelt es nach einer Voicemail, kann es mit Voicemail dahinter weitergehen), None statt des zweiten: hier ist Schluss"""
+    def rings(steps, left, mail):
+        """(klingelt es danach, kann es mit dem Gesuchten dahinter weitergehen), None statt des zweiten: hier ist Schluss.
+        Gesucht ist die Voicemail oder, mit mail, eine Aufnahme fuer die E-Mail. Sie endet an der Voicemail."""
         found = False
         for step in steps:
             kind, branches = step["type"], []
             if kind == "ring":
                 found |= left
-                branches = [rings(step["busy"], left)]
+                branches = [rings(step["busy"], left, mail)]
             elif kind == "voicemail":
-                left = True
+                left = not mail
+            elif kind == "record":
+                left = left or mail and step["mail"]
             elif kind == "repeat":
-                branches = [rings(step["steps"], left)]
+                branches = [rings(step["steps"], left, mail)]
                 left = bool(branches[0][1])
             elif kind == "menu":
-                return found or any(rings(branch, left)[0] for branch in inner(step)), None
+                return found or any(rings(branch, left, mail)[0] for branch in inner(step)), None
             elif kind == "flow":
-                return found or left and rings(flows[step["flow"]]["steps"], True)[0], None
+                return found or left and rings(flows[step["flow"]]["steps"], True, mail)[0], None
             elif kind in ("hangup", "back"):
                 return found, None
             elif kind == "switch":
-                branches = [rings(branch, left) for branch in (*(way["steps"] for way in step["ways"]), step["else"])]
+                branches = [rings(branch, left, mail) for branch in (*(way["steps"] for way in step["ways"]), step["else"])]
                 going = [after for _, after in branches if after is not None]
                 if not going:
                     return found or any(hit for hit, _ in branches), None
@@ -552,8 +556,13 @@ def hints(config):
             found |= any(hit for hit, _ in branches)
         return found, left
 
-    return [tr("{0}: Nach der Voicemail klingelt noch ein Telefon, sobald der Anrufer # drückt oder schweigt. Soll es das nicht, gehört „Auflegen“ dahinter.", flow["name"])
-            for flow in config["flows"] if rings(flow["steps"], False)[0] or rings(flow["end"], False)[0]]
+    texts = (tr("{0}: Nach der Voicemail klingelt noch ein Telefon, sobald der Anrufer # drückt oder schweigt. Soll es das nicht, gehört „Auflegen“ dahinter."),
+             tr("{0}: Nach „Aufzeichnen“ klingelt ein Telefon. Auch das Gespräch wird dann per E-Mail verschickt."))
+    return [text.replace("{0}", flow["name"]) for flow in config["flows"] for mail, text in enumerate(texts) if rings(flow["steps"], False, mail)[0] or rings(flow["end"], False, mail)[0]]
+
+
+def mails_recordings(config):
+    return any(step["type"] == "record" and step["mail"] for flow in config["flows"] for step in every_step(flow))
 
 
 def box_names(config):
@@ -629,7 +638,7 @@ def describe(config, label=lambda name: name):
                     yield depth + 1, tr("Wenn besetzt ist:")
                     yield from lines(step["busy"], depth + 2)
             elif kind == "record":
-                yield depth, tr("Aufzeichnung beginnt")
+                yield depth, tr("Aufzeichnung beginnt") + (tr(", geht per E-Mail raus") if step["mail"] else "")
             elif kind == "voicemail":
                 yield depth, tr("Signalton, dann Nachricht aufnehmen, bis zu {0} oder 8 Sekunden Stille", duration(step['seconds']))
             elif kind == "back":
@@ -980,7 +989,7 @@ def render_dialplan(config, version):
                         target = branch(f"zweig-{flow['id']}-{n}", step["busy"], limited, back, answered)
                         context.add(f'GotoIf($["${{DIALSTATUS}}"="BUSY"]?{target},s,1)')
                 elif kind == "record":
-                    context.add("Gosub(aufzeichnen,s,1)")
+                    context.add(f"Gosub(aufzeichnen,s,1{'(-mail)' if step['mail'] else ''})")
                 elif kind == "back":
                     context.add(f"Goto({back},s,1)")
                 elif kind == "hangup":
@@ -1173,6 +1182,11 @@ def upgrade(config):
             pass
     if config.get("schema") == 7 and isinstance(config.get("times"), list):
         config = {**config, "schema": 8, "cases": [], "boxes": [], **{key: [{"box": "", **x} if isinstance(x, dict) else x for x in config[key]] for key in ("lines", "phones") if isinstance(config.get(key), list)}, "times": [{**t, "kind": "week"} if isinstance(t, dict) else t for t in config["times"]]}
+    if config.get("schema") == 8:
+        try:
+            config = {**config, "schema": 9, "flows": [choose_mail(flow) for flow in config["flows"]]}
+        except (KeyError, TypeError, AttributeError, RecursionError):
+            pass
     return config
 
 
@@ -1219,6 +1233,18 @@ def free(config):
     flows = [{**f, "steps": steps(f["steps"]), "end": [{"type": "say", "sounds": [config["goodbye"]]}] if f["limit"] and config["goodbye"] else []} for f in config["flows"]]
     rest = {k: v for k, v in config.items() if k not in ("pieces", "spots", "positions", "goodbye")}
     return {**rest, "schema": 6, "flows": flows, "lists": [entry for key, entry in made.items() if key in used]}
+
+
+def choose_mail(flow):
+    """Bis Schema 8 galt eine Einstellung bei der E-Mail fuer alle Ablaeufe, in denen weder ein Telefon klingelt noch eine Voicemail wartet."""
+    chosen = raw("post.json")
+    kinds = {step["type"] for step in every_step(flow)}
+    mail = isinstance(chosen, dict) and chosen.get("hotline") is True and not kinds & {"ring", "voicemail"}
+    flow = json.loads(json.dumps(flow))  # every_step() liefert die Bausteine selbst, nicht Kopien
+    for step in every_step(flow):
+        if step["type"] == "record":
+            step.setdefault("mail", mail)
+    return flow
 
 
 def own_ways(steps):

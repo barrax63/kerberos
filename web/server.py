@@ -267,7 +267,7 @@ def recordings():
         # Das Ende der Aufnahme steht im Dateisystem, daraus ergibt sich der Anfang in jeder Zeitzone
         seconds = duration(entry.name, info.st_size)
         start, number = info.st_mtime - seconds, ""
-        m = re.fullmatch(r"(?:(\+?[0-9]{6,15})|.*?)-([0-9]{8}-[0-9]{6})(?:-nachricht)?\.\w+", entry.name)
+        m = re.fullmatch(r"(?:(\+?[0-9]{6,15})|.*?)-([0-9]{8}-[0-9]{6})(?:-nachricht|-mail)?\.\w+", entry.name)
         if m:
             try:
                 named = datetime.strptime(m[2], "%Y%m%d-%H%M%S")
@@ -702,6 +702,14 @@ def sound_label():
     return lambda name: known[name][0] if name in known else tr("Ohne Namen") + ", Teil 1" if ansagen.kind(name) == "musik" else name
 
 
+def all_hints(config):
+    """Auch, was nur zusammen mit den Einstellungen der E-Mail auffaellt."""
+    found = probelauf.hints(config)
+    if anlage.mails_recordings(config) and not post.settings()["on"]:
+        found.append(tr("Aufnahmen sollen per E-Mail verschickt werden, aber der Versand ist noch ausgeschaltet."))
+    return found
+
+
 def config_state():
     """Alles fuer die Seite Einrichtung."""
     current, draft, secrets_, label = anlage.active(), anlage.draft(), known_passwords(), sound_label()
@@ -709,7 +717,7 @@ def config_state():
     fine = shown is not None and not anlage.check(shown)
     view = lambda entry: entry and {**entry, "about": anlage.describe(entry["config"], label)}
     return {"active": view(current), "draft": view(draft), "problems": anlage.problems(draft["config"], secrets_) if draft else [], "passwords": secrets_ or [],
-            "hints": probelauf.hints(shown) if fine else [], "cases": probelauf.cases(shown) if fine else [],
+            "hints": all_hints(shown) if fine else [], "cases": probelauf.cases(shown) if fine else [],
             "sounds": [{k: s[k] for k in ("name", "label", "kind", "notice")} for s in sound_list() if s["kind"] in ("ansage", "spot", "musik")],
             "mail": post.view(), "system": {**system.settings(), "countries": list(system.COUNTRIES), "keeps": system.KEEP},
             "versions": [{**{k: v[k] for k in ("version", "time", "user")}, "note": tr(v["note"]) if v["note"] == "Grundeinrichtung" else v["note"]} for v in anlage.versions()]}
@@ -1561,7 +1569,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/config/check":
                 value = anlage.upgrade(form.get("value"))
                 bad = anlage.check(value)
-                return self.json(200, {"problems": bad or anlage.problems(value), "hints": [] if bad else probelauf.hints(value)})
+                return self.json(200, {"problems": bad or anlage.problems(value), "hints": [] if bad else all_hints(value)})
             elif self.path == "/api/config/try":
                 value, when = anlage.upgrade(form.get("value")), form.get("when")
                 bad = anlage.check(value)

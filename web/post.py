@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""E-Mail bei neuer Voicemail und auf Wunsch bei Aufnahmen aus der Hotline. Einstellungen liest server.py, verschickt wird nur aus agent.py.
+"""E-Mail bei neuer Voicemail und bei Aufnahmen, fuer die es der Baustein "Aufzeichnen" vorsieht. Einstellungen liest server.py, verschickt wird nur aus agent.py.
 
 Der Webprozess hat kein Internet und sieht das Kennwort des Postfachs nicht.
 """
@@ -23,7 +23,7 @@ import system
 from sprache import tr
 
 SETTINGS, SECRET, STATE = "post.json", "post-zugang.json", "post-stand.json"
-EMPTY = {"on": False, "host": "", "port": 465, "user": "", "from": "", "to": [], "attach": False, "hotline": False, "link": "", "language": "de"}
+EMPTY = {"on": False, "host": "", "port": 465, "user": "", "from": "", "to": [], "attach": False, "link": "", "language": "de"}
 RECORDINGS = os.environ.get("RECORDINGS_DIR", "/opt/asterisk/recordings")
 CALLS = os.environ.get("CALLS_FILE", "/var/log/asterisk/calls.csv")
 SETTLE, MIN_SECONDS, GIVE_UP, TEST_PAUSE = 8, 2, 24 * 3600, 20
@@ -38,7 +38,7 @@ def matches(pattern, value, longest):
 
 def check(value):
     """Verstaendliche Maengel der Einstellungen."""
-    if not isinstance(value, dict) or value.keys() != EMPTY.keys() or not all(type(value[k]) is bool for k in ("on", "attach", "hotline")) \
+    if not isinstance(value, dict) or value.keys() != EMPTY.keys() or not all(type(value[k]) is bool for k in ("on", "attach")) \
             or not isinstance(value["to"], list) or len(value["to"]) > 5 or not (value["link"] == "" or matches(r"https://[A-Za-z0-9.-]+(:\d+)?", value["link"], 200)) or value["language"] not in sprache.NAMES:
         return [tr("Die Angaben sind unvollständig.")]
     problems = []
@@ -60,7 +60,7 @@ def check(value):
 def settings():
     found = anlage.raw(SETTINGS)
     if isinstance(found, dict):
-        found = {"language": "de", "hotline": False, **found}  # fehlt in aelteren Einstellungen
+        found = {"language": "de", **{k: v for k, v in found.items() if k != "hotline"}}  # language fehlt in aelteren, hotline wertet nur noch anlage.choose_mail() aus
     return found if isinstance(found, dict) and not check(found) else dict(EMPTY)
 
 
@@ -93,9 +93,9 @@ def save(value, new_password):
             os.unlink(anlage.path(SECRET))  # ein Kennwort geht nie an einen anderen Server
         if value["on"] and not before["on"]:
             remember(until=[time.time(), ""], tries=0, next=0)  # aeltere Nachrichten nicht nachholen
-        if value["hotline"] and not before["hotline"]:
-            remember(hotline=time.time())  # auch hier nur, was ab jetzt kommt
-        anlage.write(anlage.path(SETTINGS), anlage.dump(value))
+        older = anlage.raw(SETTINGS)
+        keep = {"hotline": True} if isinstance(older, dict) and older.get("hotline") is True else {}  # sonst verloeren aeltere Versionen der Einrichtung ihre Wahl
+        anlage.write(anlage.path(SETTINGS), anlage.dump({**value, **keep}))
 
 
 def sign_in(server, user, secret):
@@ -189,15 +189,8 @@ def is_message(name):
     return name.endswith("-nachricht.wav16")
 
 
-def from_hotline(row, config):
-    """Ob der Anruf nur Ablaeufe durchlief, in denen weder ein Telefon klingelt noch eine Voicemail wartet. Wie isHotline in app.js."""
-    flows = {flow["id"]: {step["type"] for step in anlage.every_step(flow)} for flow in config["flows"]}
-    passed = row[11].split("+")
-    return all(name in flows and not flows[name] & {"ring", "voicemail"} for name in passed)
-
-
 def describe(name, info, value):
-    """(Betreff, Text), None solange der Anruf noch laeuft, () wenn dazu keine E-Mail gehoert."""
+    """(Betreff, Text) oder None, solange der Anruf noch laeuft."""
     seconds = max(0, info.st_size - 44) // 32000
     start, digits = info.st_mtime - seconds, name.split("-")[0]
     number = f"+{digits}" if digits else ""
@@ -205,12 +198,10 @@ def describe(name, info, value):
     if not row and time.time() - info.st_mtime < 120:
         return None
     config, message = anlage.active(), is_message(name)
-    if not message and not (row and config and from_hotline(row, config["config"])):
-        return ()
     known = next((entries[number] for entries in lists.load().values() if number in entries), "") if number else ""
     shown = system.national(number) or tr("unterdrückter Nummer")
     who = f"{known} ({shown})" if known else shown
-    lines = [tr("Neue Nachricht von {0}", who) if message else tr("Neue Aufnahme aus der Hotline von {0}", who), "", time.strftime(tr("Aufgenommen am %d.%m.%Y um %H:%M Uhr"), time.localtime(start)), tr("Länge: {0} Minuten", f"{seconds // 60}:{seconds % 60:02d}")]
+    lines = [tr("Neue Nachricht von {0}", who) if message else tr("Neue Aufnahme von {0}", who), "", time.strftime(tr("Aufgenommen am %d.%m.%Y um %H:%M Uhr"), time.localtime(start)), tr("Länge: {0} Minuten", f"{seconds // 60}:{seconds % 60:02d}")]
     line = next((e for e in config["config"]["lines"] if row and str(e["id"]) == row[10]), None) if config else None
     if line:
         lines.append(tr("Angerufen: {0}", anlage.line_title(line)))
@@ -218,18 +209,16 @@ def describe(name, info, value):
         lines.append(tr("Zu lang für einen Anhang."))
     if value["link"]:
         lines += ["", tr("Anhören: ") + value["link"] + (f"/calls/{row[6]}" if row and re.fullmatch(r"[\w.-]+", row[6]) else "/recordings/")]
-    return (tr("Voicemail von {0}", known or shown) if message else tr("Hotline: Aufnahme von {0}", known or shown)), "\n".join(lines) + "\n"
+    return (tr("Voicemail von {0}", known or shown) if message else tr("Aufnahme von {0}", known or shown)), "\n".join(lines) + "\n"
 
 
-def waiting(until, hotline=None):
-    """Fertige Nachrichten nach dem letzten verschickten Stand, aelteste zuerst. hotline: ab wann auch andere Aufnahmen, None nie."""
+def waiting(until):
+    """Fertige Nachrichten und Aufnahmen nach dem letzten verschickten Stand, aelteste zuerst."""
     found = []
     try:
         for entry in os.scandir(RECORDINGS):
-            if entry.name.endswith(".wav16") and entry.is_file(follow_symlinks=False):
+            if entry.name.endswith(("-nachricht.wav16", "-mail.wav16")) and entry.is_file(follow_symlinks=False):
                 info = entry.stat()
-                if not is_message(entry.name) and (hotline is None or info.st_mtime <= hotline):
-                    continue
                 if [info.st_mtime, entry.name] > until and time.time() - info.st_mtime > SETTLE:
                     found.append((info.st_mtime, entry.name, info))
     except OSError:
@@ -243,17 +232,14 @@ def turn():
     if not value["on"] or time.time() < now.get("next", 0):
         return
     sprache.use(value["language"])
-    for changed, name, info in waiting(now.get("until") or [time.time(), ""], now.get("hotline", time.time()) if value["hotline"] else None):
+    for changed, name, info in waiting(now.get("until") or [time.time(), ""]):
         done = {"until": [changed, name], "tries": 0, "next": 0}
         if (info.st_size - 44) / 32000 < MIN_SECONDS:
             remember(**done)
             continue
         text = describe(name, info, value)
-        if text is None:
-            return
         if not text:
-            remember(**done)
-            continue
+            return
         try:
             sound = None
             if value["attach"] and info.st_size <= MAX_ATTACHMENT:
