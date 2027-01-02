@@ -62,6 +62,9 @@ main.content { min-width: 0; width: 100%; max-width: 1400px; margin: 0 auto; pad
 .panel + .panel, .status + .panel, .panel + .status { margin-top: 1.25rem; }
 .start ol { margin: 0; padding: 1rem 1rem 1rem 2.4rem; display: grid; gap: .5rem; }
 .panel > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding: .8rem 1rem; border-bottom: 1px solid var(--line); }
+/* Icons stay beside a long title, which wraps instead */
+.panel > header:has(> .icon-btn, > span > .icon-btn, > .tools > .icon-btn) { flex-wrap: nowrap; }
+.panel > header:has(.icon-btn) > h2 { min-width: 0; overflow-wrap: anywhere; } .panel > header:has(.icon-btn) > :not(h2) { flex: none; }
 .empty { padding: 2.5rem 1rem; text-align: center; color: var(--dim); }
 
 /* Statusleiste */
