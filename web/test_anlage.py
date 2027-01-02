@@ -153,8 +153,8 @@ class Lines(unittest.TestCase):
     def setUp(self):
         anlage.SOUNDS = REPO
         self.config = {**copy.deepcopy(FULL), "fritzbox": "192.168.178.1", "lines": [
-            {"id": 1, "name": "Privat", "user": "asterisk", "password": "0000000a"},
-            {"id": 3, "name": "", "user": "buero.2", "password": "0000000b"}]}
+            {"id": 1, "name": "Privat", "user": "asterisk", "password": "0000000a", "box": ""},
+            {"id": 3, "name": "", "user": "buero.2", "password": "0000000b", "box": ""}]}
         self.known = {"0000000a": "geheim;eins", "0000000b": "zwei"}
 
     def test_fine(self):
@@ -186,7 +186,7 @@ class Lines(unittest.TestCase):
 class Rules(unittest.TestCase):
     def setUp(self):
         anlage.SOUNDS = REPO
-        lines = [{"id": n, "name": "", "user": f"telefon{n}", "password": ""} for n in (1, 2)]
+        lines = [{"id": n, "name": "", "user": f"telefon{n}", "password": "", "box": ""} for n in (1, 2)]
         self.config = {**copy.deepcopy(FULL), "fritzbox": "192.168.178.1", "lines": lines,
                        "times": [{"id": "nacht", "name": "Nacht", "kind": "week", "days": [1, 2, 3, 4, 5, 6, 7], "from": "22:00", "to": "07:00"}]}
         self.config["routes"]["default"]["unbekannt"]["nacht"] = "voicemail"
@@ -331,7 +331,7 @@ class Render(unittest.TestCase):
 
     def test_ring_several_and_busy_branch(self):
         config = copy.deepcopy(FULL)
-        config["phones"].append({"id": "kueche", "name": "Küche", "number": "**611"})
+        config["phones"].append({"id": "kueche", "name": "Küche", "number": "**611", "box": ""})
         ring = config["flows"][0]["steps"][0]
         ring["phones"], ring["busy"] = ["haustelefon", "kueche"], [{"type": "say", "sounds": ["busy"]}]
         self.assertEqual(anlage.problems(config), [])
@@ -370,7 +370,7 @@ class Ways(unittest.TestCase):
 
     def setUp(self):
         anlage.SOUNDS = REPO
-        self.config = {**copy.deepcopy(FULL), "fritzbox": "192.168.178.1", "lines": [{"id": 1, "name": "", "user": "telefon1", "password": ""}],
+        self.config = {**copy.deepcopy(FULL), "fritzbox": "192.168.178.1", "lines": [{"id": 1, "name": "", "user": "telefon1", "password": "", "box": ""}],
                        "times": [{"id": "nacht", "name": "Nacht", "kind": "week", "days": [1, 2, 3, 4, 5, 6, 7], "from": "22:00", "to": "07:00"}]}
 
     def flow(self, name="direkt"):
@@ -433,7 +433,7 @@ class Ways(unittest.TestCase):
 
 class Store(unittest.TestCase):
     def test_older_versions_stay_valid_and_sound_the_same(self):
-        line = {"id": 1, "name": "", "user": "asterisk", "password": "0000000a"}
+        line = {"id": 1, "name": "", "user": "asterisk", "password": "0000000a", "box": ""}
         old = {**copy.deepcopy(OLD), "schema": 4, "fritzbox": "192.168.178.1", "lines": [line], "positions": [3, 17]}
         del old["goodbye"]
         first = {k: v for k, v in old.items() if k not in ("fritzbox", "lines", "times")} | {

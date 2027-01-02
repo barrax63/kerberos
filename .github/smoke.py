@@ -98,6 +98,10 @@ config["flows"].append({"id": "test", "name": "Test", "limit": 60, "end": [], "s
         {"type": "ring", "phones": ["haustelefon"], "seconds": 20, "list": "liste", "busy": [{"type": "hangup"}]},
         {"type": "say", "sounds": [notice]}, {"type": "voicemail", "seconds": 60}]}]})
 config["routes"]["default"]["blacklist"] = {"": "test", "urlaub": "direkt"}
+when = {"list": "blacklist", "line": "1", "at": "2027-08-02T10:00", "manual": [], "keys": "", "phones": "noanswer", "dice": 1, "flow": ""}
+status, text = ask("/api/config/try", data={"value": config, "when": when})
+check("trial run", status == 200 and json.loads(text)["outcome"] == {"ends": "voicemail", "rings": ["haustelefon"], "recorded": True}, text)
+config["cases"] = [{"id": "fall", "name": "Fall", "when": when, "expect": json.loads(text)["outcome"]}]
 status, text = ask("/api/config/draft", data={"stamp": "", "value": config, "note": "Test"})
 check("draft", status == 200 and not json.loads(text)["problems"], text)
 stamp = json.loads(text)["draft"]["stamp"]

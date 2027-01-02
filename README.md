@@ -229,6 +229,8 @@ docker compose build && docker compose up -d
 
 Without building: every image also has a tag with the first seven characters of its commit. Put it in place of `latest` at `image:` in `docker-compose.yml`, then `docker compose pull && docker compose up -d`.
 
+An older version cannot read a configuration that was published with a newer one. So take a [backup](#backup-and-restore) before the update, and restore the volume `config` from it when going back.
+
 Return to the current version with `git checkout main`.
 
 ## Backup and restore
@@ -320,6 +322,18 @@ What callers hear can differ per number, see [Who gets what](#who-gets-what-and-
 
 If you only want Asterisk to answer more numbers and do not need to tell them apart, select them all in the first IP telephone.
 
+### Another phone system
+
+Besides the FRITZ!Box, or instead of it, Kerberos can register at up to two more phone systems or SBCs in your home network. Phones of all of them can ring together.
+
+1. On the other phone system, create a SIP account for Kerberos. **Do not allow it to call outside numbers.** Kerberos only accepts internal numbers with two to four digits, but cannot know what the other system makes of them.
+2. Kerberos: *Setup → Lines → Another phone system*, enter a name and its fixed IPv4 address in the home network.
+3. *Setup → Lines → +*: choose the phone system, enter user name and password of the account.
+4. *Setup → House phones → +*: choose the phone system, enter the internal number of the phone. Use it in a call flow and publish.
+5. Firewall: allow its address as in [step 6](#6-firewall).
+
+It must take registrations by user name and password over UDP and offer G.722 or G.711. A provider on the internet or phones that register directly at Kerberos are not supported.
+
 ### Who gets what, and when
 
 In Kerberos under *Setup → Who gets what*. For the whitelist, the blacklist and everyone else you choose a call flow: straight through, waiting queue, hotline or voicemail. *Rule for one number* sets this separately for one phone number, all others follow the common rule.
@@ -367,6 +381,12 @@ Kerberos checks the flow while you edit it, for example that callers are told be
 If Asterisk does not accept the new version, the previous one stays active. The last 50 versions are kept and can be brought back as a draft. *Backup* and *Import* save and load everything as a file, see [Backup and restore](#backup-and-restore).
 
 The internal phones are listed under *House phones*. The FRITZ!Box shows their numbers under **Telephony → Telephony Devices**. Numbers that would dial out are refused.
+
+### Trying out a call flow
+
+*Try it out* at the top of the editor plays through an imagined call: who calls, when, which keys they press, whether somebody answers. The blocks it passes are highlighted. It also works with changes you have not saved yet. It does not measure time, so the maximum length only matters where a flow would never end.
+
+*Keep as test case* remembers the result, for example "Nothing rings on vacation". When a later change leads to something else, Kerberos warns you before publishing. It also warns when a phone still rings after the voicemail, which is usually a forgotten *Hang up*. Warnings do not prevent publishing.
 
 ### Other configuration files
 

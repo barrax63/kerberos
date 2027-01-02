@@ -637,14 +637,17 @@ class Monitor(threading.Thread):
             for found in re.finditer(r"(?m)^\s*fritzbox(\d?)/\S+\s+\S+\s+(\w+)(?:\s*\(exp\.\s*(\d+)s\))?", registration):
                 lines.append({"line": int(found[1] or 1), "registered": found[2] == "Registered", "expires": int(found[3]) if found[3] else None})
             lines.sort(key=lambda entry: entry["line"])
-            ping = re.search(r"fritzbox_monitor_aor/\S+\s+\S+\s+(Avail|Unavail|Unknown|NonQual)\s+(\S+)", contacts)
-            rtt = ping and ping[1] == "Avail" and re.fullmatch(r"[\d.]+", ping[2])
+            pings = {m[1]: m for m in re.finditer(r"(?<!\S)([a-z][a-z0-9-]*)_monitor_aor/\S+\s+\S+\s+(Avail|Unavail|Unknown|NonQual)\s+(\S+)", contacts)}
+            boxes = {name: {"Avail": True, "Unavail": False}.get(m[2]) for name, m in sorted(pings.items(), key=lambda entry: entry[0] != anlage.FRITZBOX)}
+            ping = next((pings[name] for name in boxes), None)
+            rtt = ping and ping[2] == "Avail" and re.fullmatch(r"[\d.]+", ping[3])
             self.value = {
                 "running": running,
                 "registered": bool(lines) and all(entry["registered"] for entry in lines),
                 "lines": lines,
-                "reachable": {"Avail": True, "Unavail": False}.get(ping[1]) if ping else None,
-                "rtt": round(float(ping[2]), 1) if rtt else None,
+                "reachable": False if False in boxes.values() else None if not boxes or None in boxes.values() else True,
+                "boxes": boxes,
+                "rtt": round(float(ping[3]), 1) if rtt else None,
                 # AppDial ist das angerufene Telefon, nicht der Anrufer
                 "active": sum(1 for line in channels.splitlines() if line.count("!") > 6 and line.split("!")[5] != "AppDial"),
             }
@@ -662,7 +665,8 @@ class Monitor(threading.Thread):
 
     def details(self):
         value = self.current(max_age=4)
-        endpoint = self.ask("endpoint") if value["running"] else ""
+        box = next(iter(value["boxes"]), anlage.FRITZBOX)
+        endpoint = self.ask("endpoint", box=box) if value["running"] else ""
         stats = self.ask("channelstats") if value["running"] else ""
         version = self.ask("version") if value["running"] else ""
         uptime = self.ask("uptime") if value["running"] else ""
@@ -675,7 +679,7 @@ class Monitor(threading.Thread):
                                  "sent": int(m[7]), "lostOut": int(m[8])})
         with self.lock:
             samples, changes = list(self.samples), list(reversed(self.changes))
-        return {**value, "server": find(r"Contact:\s+fritzbox_aor/sip:(\S+)", endpoint), "user": find(r"OutAuth:\s+\S+/(\S+)", endpoint),
+        return {**value, "server": find(rf"Contact:\s+{box}_aor/sip:(\S+)", endpoint), "user": find(r"OutAuth:\s+\S+/(\S+)", endpoint),
                 "codecs": [c for c in find(r"\n allow\s+: \(([^)]*)\)", endpoint).split("|") if c],
                 "transport": find(r"Transport:\s+transport-udp\s+(\w+)", endpoint).upper(), "version": find(r"Asterisk (\d[\d.]*)", version),
                 "uptime": int(find(r"System uptime: (\d+)", uptime) or 0), "channels": channels, "samples": samples,
@@ -751,7 +755,7 @@ def change_config(action, form, account, confirm):
     answer = agent(wait=50, **request)
     if answer["state"] == "failed":
         names = ", ".join(answer.get("missing") or [])
-        raise NotApplied((tr("Die Fritzbox hat die Anmeldung nicht angenommen: {0}. Bitte Adresse, Benutzername und Kennwort prüfen. ", names) if names else
+        raise NotApplied((tr("Die Anmeldung wurde nicht angenommen: {0}. Bitte Adresse, Benutzername und Kennwort prüfen. ", names) if names else
                           tr("Asterisk hat die neue Einrichtung nicht übernommen. ")) + (tr("Die vorige läuft weiter.") if answer.get("restored") else tr("Auch die vorige ließ sich nicht wiederherstellen, bitte ins Container-Log sehen.")))
     if answer["state"] != "ok":
         raise UserError(tr(CONFIG_ANSWERS[answer["state"]]))
@@ -784,6 +788,7 @@ def state(account):
         "status": MONITOR.current(),
         "recordings": recordings()[:MAX_ROWS] if "recordings" in may else [],
         "switches": switch_list(current["config"]) if current else [],
+        "boxes": {"fritzbox": "Fritzbox", **({box["id"]: box["name"] for box in current["config"]["boxes"]} if current else {})},
         "ready": bool(current and current["config"]["lines"]),
         "lines": {line["id"]: line["name"] for line in current["config"]["lines"] if line["name"]} if current else {},
         **(flow_facts(current["config"]) if current else {"flows": {}, "ways": {}}),

@@ -48,7 +48,6 @@ COMMANDS = {
     "registrations": "pjsip show registrations",
     "contacts": "pjsip show contacts",
     "channels": "core show channels concise",
-    "endpoint": "pjsip show endpoint fritzbox_endpoint",
     "channelstats": "pjsip show channelstats",
     "version": "core show version",
     "uptime": "core show uptime seconds",
@@ -61,6 +60,8 @@ def ask(request):
     command = COMMANDS.get(request["ask"])
     if request["ask"] == "channel" and re.fullmatch(r"PJSIP/[\w-]{1,80}", request["name"]):
         command = f"core show channel {request['name']}"
+    if request["ask"] == "endpoint" and re.fullmatch(anlage.ID, request["box"], re.ASCII):
+        command = f"pjsip show endpoint {request['box']}_endpoint"
     if not command:
         raise ValueError("unbekannte Abfrage")
     return run(command)
@@ -276,7 +277,9 @@ def registered():
 
 def missing_lines(before, config, had):
     """Wartet auf die Anmeldung. Liefert neue, geaenderte oder vorher angemeldete Anschluesse, denen sie fehlt."""
-    login = lambda c: {line["id"]: (c["fritzbox"], line["user"], line["password"]) for line in c["lines"]}
+    def login(c):
+        addresses = {"": c["fritzbox"], **{box["id"]: box["address"] for box in c["boxes"]}}
+        return {line["id"]: (addresses[line["box"]], line["box"], line["user"], line["password"]) for line in c["lines"]}
     old, new = login(before), login(config)
     wanted = {number for number, value in new.items() if old.get(number) != value or number in had}
     until = time.monotonic() + REGISTER_SECONDS
@@ -300,7 +303,7 @@ def publish(draft, user, target):
     version = max([before["version"], *anlage.numbers()]) + 1
 
     # Nur Zugangsdaten zaehlen, bei einem neuen Namen muss sich nichts neu anmelden
-    access = lambda c: (c["fritzbox"], [(line["id"], line["user"], line["password"]) for line in c["lines"]])
+    access = lambda c: (c["fritzbox"], [(box["id"], box["address"]) for box in c["boxes"]], [(line["id"], line["box"], line["user"], line["password"]) for line in c["lines"]])
     new_access, had, missing = access(draft["config"]) != access(before["config"]), registered(), []
 
     def apply(config, number):

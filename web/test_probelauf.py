@@ -48,7 +48,7 @@ class Trial(unittest.TestCase):
             self.assertEqual(self.kinds(value, **more)[-1], last, more)
 
     def test_rules(self):
-        value = config(HANG, lines=[{"id": n, "name": "", "user": f"telefon{n}", "password": ""} for n in (1, 2)], fritzbox="192.168.178.1")
+        value = config(HANG, lines=[{"id": n, "name": "", "user": f"telefon{n}", "password": "", "box": ""} for n in (1, 2)], fritzbox="192.168.178.1")
         value["routes"]["default"]["unbekannt"] = {"": "test", "urlaub": "abweisen"}
         value["routes"]["2"] = {**copy.deepcopy(value["routes"]["default"]), "unbekannt": {"": "direkt"}}
         first = lambda **when: probelauf.run(value, {**WHEN, **when})[0][3]

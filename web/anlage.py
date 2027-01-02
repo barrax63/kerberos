@@ -29,9 +29,13 @@ from sprache import tr
 FOLDER = system.FOLDER
 SOUNDS = os.environ.get("SOUNDS_DIR", "/var/lib/asterisk/sounds/de")
 # Eingebunden von extensions.conf, musiconhold.conf und pjsip.conf
+FRITZBOX = "fritzbox"  # Vorsilbe ihrer Abschnitte in pjsip, bei weiteren Gegenstellen das Kennzeichen
 DIALPLAN, MUSIC, SIP = "ablaeufe.conf", "musik.conf", "anschluesse.conf"
 SWITCHES, FOREVER = "schalter.conf", 9999999999  # bis wann jeder Schalter an ist (Unix-Zeit), liest der Waehlplan bei jedem Anruf
-MAX_LINES = 5
+MAX_LINES, MAX_BOXES = 5, 2
+# Interne Nummern. **7xx waehlt auf der Fritzbox das Telefonbuch, also nach draussen und auf eigene Kosten.
+# Andere Anlagen: zwei bis vier Ziffern, ohne 0 am Anfang (Amt) und ohne 110, 112 und dergleichen
+INTERNAL, OTHER_INTERNAL = r"\*\*[1-689][0-9]{0,2}", r"\*\*[1-689][0-9]{0,2}|(?!11[0-9]$)[1-9][0-9]{1,3}"
 SCHEMA, KEEP, MAX_BYTES = 8, 50, 200 * 1024
 ROUTES = {"whitelist": "Whitelist", "blacklist": "Blacklist", "unbekannt": "Alle anderen"}
 NOTICES = re.compile(r"record-warning|hinweis-[0-9a-f]{8}")  # Ansagen, die auf die Aufzeichnung hinweisen, siehe ansagen.py
@@ -44,8 +48,9 @@ MAX_STEPS, MAX_DEPTH = 200, 4
 DEFAULT = {
     "schema": SCHEMA,
     "fritzbox": "",
+    "boxes": [],  # weitere Gegenstellen im Heimnetz. Anschluesse und Telefone nennen ihre in box, "" ist die Fritzbox
     "lines": [],
-    "phones": [{"id": "haustelefon", "name": "Haustelefon", "number": "**610"}],
+    "phones": [{"id": "haustelefon", "name": "Haustelefon", "number": "**610", "box": ""}],
     "lists": [],  # Wiedergabelisten, siehe lists_problems()
     "times": [],
     "cases": [],  # Prueffaelle, siehe probelauf.py
@@ -149,17 +154,29 @@ def lines_problems(config):
     need(isinstance(config["fritzbox"], str) and isinstance(lines, list) and len(lines) <= MAX_LINES, tr("Anschlüsse: Aufbau ungültig."))
     if config["fritzbox"] and not private_address(config["fritzbox"]):
         problems.append(tr("Die Adresse der Fritzbox muss eine IPv4-Adresse im Heimnetz sein, zum Beispiel 192.168.178.1."))
+    boxes = config["boxes"]
+    need(isinstance(boxes, list) and len(boxes) <= MAX_BOXES, tr("Gegenstellen: Aufbau ungültig."))
+    for box in boxes:
+        fields(box, {"id", "name", "address"}, tr("Gegenstelle"))
+        need(matches(ID, box["id"]) and box["id"] != FRITZBOX and name_ok(box["name"]) and isinstance(box["address"], str), tr("Gegenstelle: Name ungültig."))
+        if box["address"] == "fritz.box" or not private_address(box["address"]):
+            problems.append(tr("{0}: Die Adresse muss eine IPv4-Adresse im Heimnetz sein, zum Beispiel 192.168.178.20.", box["name"]))
+    need(len({box["id"] for box in boxes}) == len(boxes), tr("Eine Gegenstelle ist doppelt."))
+    # An der Adresse erkennt Asterisk, wer anruft
+    if len({config["fritzbox"], *(box["address"] for box in boxes)}) != len(boxes) + 1:
+        problems.append(tr("Zwei Gegenstellen haben dieselbe Adresse."))
     for line in lines:
-        fields(line, {"id", "name", "user", "password"}, tr("Anschluss"))
+        fields(line, {"id", "name", "user", "password", "box"}, tr("Anschluss"))
+        need(isinstance(line["box"], str) and line["box"] in {"", *(box["id"] for box in boxes)}, tr("Die Gegenstelle fehlt."))
         need(whole(line["id"], 1, MAX_LINES) and (line["name"] == "" or name_ok(line["name"])), tr("Anschluss: Name ungültig."))
         need(line["password"] == "" or matches(r"[0-9a-f]{8}", line["password"]), tr("Anschluss: Kennwort ungültig."))
         if not user_ok(line["user"]):
             need(isinstance(line["user"], str), tr("Anschluss: Benutzername ungültig."))
             problems.append(tr("{0}: Der Benutzername darf nur aus 2 bis 32 Buchstaben, Ziffern, Punkt, Binde- und Unterstrich bestehen.", line_title(line)))
-    for key, text in (("id", tr("Ein Anschluss ist doppelt.")), ("user", tr("Zwei Anschlüsse haben denselben Benutzernamen. Jeder braucht ein eigenes IP-Telefon."))):
-        if len({line[key] for line in lines}) != len(lines):
+    for keys, text in (("id",), tr("Ein Anschluss ist doppelt.")), (("box", "user"), tr("Zwei Anschlüsse haben denselben Benutzernamen. Jeder braucht ein eigenes IP-Telefon.")):
+        if len({tuple(line[key] for key in keys) for line in lines}) != len(lines):
             problems.append(text)
-    if lines and not config["fritzbox"]:
+    if any(not line["box"] for line in lines) and not config["fritzbox"]:
         problems.append(tr("Die Adresse der Fritzbox fehlt."))
     return problems
 
@@ -266,13 +283,15 @@ def structure(config, sounds):
     need(type(config["schema"]) is int and config["schema"] == SCHEMA, tr("Diese Einrichtung stammt aus einer anderen Version von Kerberos."))
     need(len(json.dumps(config)) <= MAX_BYTES, tr("Die Einrichtung ist zu groß."))
     problems += lines_problems(config)
-    phones, flows = config["phones"], config["flows"]
+    phones, flows, boxes = config["phones"], config["flows"], {"", *(box["id"] for box in config["boxes"])}
     need(isinstance(phones, list) and len(phones) <= 20 and isinstance(flows, list) and 0 < len(flows) <= 30, tr("Zu viele oder keine Abläufe."))
     for phone in phones:
-        fields(phone, {"id", "name", "number"}, tr("Haustelefon"))
+        fields(phone, {"id", "name", "number", "box"}, tr("Haustelefon"))
         need(matches(ID, phone["id"]) and name_ok(phone["name"]), tr("Haustelefon: Name ungültig."))
-        # **7xx waehlt auf der Fritzbox das Telefonbuch, also nach draussen und auf eigene Kosten
-        if not matches(r"\*\*[1-689][0-9]{0,2}", phone["number"]):
+        need(isinstance(phone["box"], str) and phone["box"] in boxes, tr("Die Gegenstelle fehlt."))
+        if phone["box"] and not matches(OTHER_INTERNAL, phone["number"]):
+            problems.append(tr("{0}: Nur interne Nummern mit zwei bis vier Ziffern sind erlaubt, ohne 0 am Anfang und keine Notrufe.", phone["name"]))
+        elif not phone["box"] and not matches(INTERNAL, phone["number"]):
             problems.append(tr("{0}: Nur interne Nummern wie **610 sind erlaubt, keine Kurzwahlen (**7…).", phone['name']))
     problems += lists_problems(config)
     problems += times_problems(config)
@@ -537,10 +556,21 @@ def hints(config):
             for flow in config["flows"] if rings(flow["steps"], False)[0] or rings(flow["end"], False)[0]]
 
 
+def box_names(config):
+    return {"": "Fritzbox", **{box["id"]: box["name"] for box in config["boxes"]}}
+
+
+def silent_phones(config):
+    """Telefone, die klingeln sollen, aber an einer Gegenstelle ohne Anschluss haengen."""
+    with_line, wanted = {line["box"] for line in config["lines"]}, {p for flow in config["flows"] for s in every_step(flow) if s["type"] == "ring" for p in s["phones"]}
+    return [p for p in config["phones"] if config["lines"] and p["id"] in wanted and p["box"] not in with_line]
+
+
 def problems(config, known=None):
     """Alles, was gegen eine Veroeffentlichung spricht. known: Kennzeichen vorhandener Kennwoerter."""
     sounds = available()
     return check(config, sounds) or [
+        *(tr("{0}: An „{1}“ fehlt noch ein Anschluss, deshalb kann dort nichts klingeln.", phone["name"], box_names(config)[phone["box"]]) for phone in silent_phones(config)),
         *(tr("{0}: Vor der Voicemail muss eine Ansage mit Hinweis auf die Aufzeichnung laufen, nach dem letzten Klingeln.", flow['name'])
           for flow in config["flows"] if unannounced(flow)),
         *(tr("{0}: Das Kennwort fehlt.", line_title(line)) for line in config["lines"] if known is not None and line["password"] not in known)]
@@ -648,10 +678,10 @@ def describe(config, label=lambda name: name):
     out = [{"key": "routes", "title": tr("Zuordnung"), "lines": rules},
            {"key": "times", "title": tr("Zeiten"), "lines": [[0, time_text(t)] for t in config["times"]]},
            {"key": "cases", "title": tr("Prüffälle"), "lines": [[0, f"{case['name']}: {case_text(config, case['when'])}"] for case in config["cases"]]},
-           {"key": "lines", "title": tr("Anschlüsse"), "lines": [[0, "Fritzbox: " + (config["fritzbox"] or tr("noch nicht eingetragen"))]] + [
-               [0, line_title(line) + tr(": Benutzer {0}, ", line["user"]) + (tr("Kennwort gespeichert ({0})", line['password'][:4]) if line["password"] else tr("Kennwort fehlt"))]
+           {"key": "lines", "title": tr("Anschlüsse"), "lines": [[0, "Fritzbox: " + (config["fritzbox"] or tr("noch nicht eingetragen"))], *([0, f"{box['name']}: {box['address']}"] for box in config["boxes"])] + [
+               [0, line_title(line) + (f" ({box_names(config)[line['box']]})" if line["box"] else "") + tr(": Benutzer {0}, ", line["user"]) + (tr("Kennwort gespeichert ({0})", line['password'][:4]) if line["password"] else tr("Kennwort fehlt"))]
                for line in config["lines"]]},
-           {"key": "phones", "title": tr("Haustelefone"), "lines": [[0, f"{p['name']}: {p['number']}"] for p in config["phones"]]},
+           {"key": "phones", "title": tr("Haustelefone"), "lines": [[0, f"{p['name']}: {p['number']}" + (f" ({box_names(config)[p['box']]})" if p["box"] else "")] for p in config["phones"]]},
            {"key": "lists", "title": tr("Wiedergabelisten"), "lines": [line for entry in config["lists"] for line in (
                [0, f"{entry['name']}, {tr(ORDERS[entry['order']])}" + (tr(", der erste Titel immer zuerst") if entry["first"] and entry["order"] == "shuffle" else "")],
                [1, ", ".join(songs(entry["items"]))],
@@ -868,7 +898,8 @@ def render_choice(config, route):
 
 def render_dialplan(config, version):
     """Je Liste ein Kontext, der den Ablauf auswaehlt, je Ablauf und Menue ein weiterer."""
-    phones = {p["id"]: p["number"] for p in config["phones"]}
+    phones = {p["id"]: f"PJSIP/{p['number']}@{p['box'] or FRITZBOX}_endpoint" for p in config["phones"]}
+    boxes = sorted({line["box"] for line in config["lines"]})
     flows = {f["id"]: f for f in config["flows"]}
     country = system.settings()["country"]
     lists = {entry["id"]: (f"L{n}", class_name(entry), mix_count(entry)) for n, entry in enumerate(config["lists"], 1)}
@@ -877,6 +908,10 @@ def render_dialplan(config, version):
         first = main_line(config)
         # Kontoname fuer die Anzeige am Telefon; auf ihn meldet sich der erste Anschluss auch an
         out.append(f"KONTO={first['user']}\n")
+        if len(boxes) > 1:
+            # Jede Gegenstelle erkennt den Anruf an ihrem eigenen Konto. Laeuft auf dem Telefon, bevor es klingelt
+            out += [f"KONTO_{box or FRITZBOX}_endpoint={main_line(config, box)['user']}\n" for box in boxes]
+            out.append("\n[konto]\nexten => s,1,Set(CONNECTEDLINE(num,i)=${KONTO_${CHANNEL(endpoint)}})\n same => n,Return()\n")
         if first["user"] != "asterisk":
             out.append(f"\n[incoming_calls]\nexten => {first['user']},1,Goto(leitung{first['id']},1)\n")
     jumped = {s["flow"] for flow in flows.values() for s in every_step(flow) if s["type"] == "flow"}
@@ -923,7 +958,7 @@ def render_dialplan(config, version):
                 elif kind == "pause":
                     context.add(f"Wait({step['seconds']})")
                 elif kind == "ring":
-                    target = "&".join(f"PJSIP/{phones[p]}@fritzbox_endpoint" for p in step["phones"])
+                    target = "&".join(phones[p] for p in step["phones"])
                     context.add("Gosub(anzeige,s,1)")
                     if limited:
                         context.add("Set(TIMEOUT(absolute)=0)")  # die Hoechstdauer soll kein Gespraech beenden
@@ -935,7 +970,7 @@ def render_dialplan(config, version):
                         context.add(f"Set(ENDE=$[{NOW}+${{CUT({pool}R{step['seconds']},&,${{GLOBAL(RUNDE_{pool})}})}}])")
                     else:
                         context.add(f"Set(ENDE=$[{NOW}+{step['seconds']}])")
-                    context.add(f"Dial({target},$[${{ENDE}}-{NOW}],{'m(${ABLAUF})' if step['list'] else 'r'}U(telefoncodec))", f"klingeln{n}")
+                    context.add(f"Dial({target},$[${{ENDE}}-{NOW}],{'m(${ABLAUF})' if step['list'] else 'r'}U(telefoncodec){'b(konto^s^1)' if len(boxes) > 1 else ''})", f"klingeln{n}")
                     # Beendet die Fritzbox das Klingeln vorzeitig, klingelt es weiter bis zum Ende der Wartezeit
                     context.add(f'GotoIf($["${{DIALSTATUS}}"="NOANSWER" & ${{ENDE}}-${{EPOCH}}>5]?klingeln{n})')
                     context.add("NoOp(NICHT ERREICHT ${DIALSTATUS})")
@@ -1032,8 +1067,8 @@ def render_dialplan(config, version):
     return "".join(out)
 
 
-def main_line(config):
-    return min(config["lines"], key=lambda line: line["id"])
+def main_line(config, box=None):
+    return min((line for line in config["lines"] if box in (None, line["box"])), key=lambda line: line["id"])
 
 
 def registration(line):
@@ -1041,38 +1076,43 @@ def registration(line):
 
 
 def render_sip(config, known):
-    """PJSIP: je Anschluss eine Anmeldung, ein gemeinsamer Endpunkt. Enthaelt Kennwoerter."""
+    """PJSIP: je Anschluss eine Anmeldung, je Gegenstelle ein Endpunkt. Enthaelt Kennwoerter."""
     out = [WARNING]
-    lines = [line for line in config["lines"] if line["password"] in known]
-    if not lines or not config["fritzbox"]:
+    addresses = {"": config["fritzbox"], **{box["id"]: box["address"] for box in config["boxes"]}}
+    usable = [line for line in config["lines"] if line["password"] in known and addresses[line["box"]]]
+    if not usable:
         return WARNING + "; Noch kein Anschluss eingerichtet\n"
-    box, first = config["fritzbox"], min(lines, key=lambda line: line["id"])
+    main, several = min(usable, key=lambda line: line["id"]), len({line["box"] for line in usable}) > 1
 
     def section(name, **values):
         out.append(f"\n[{name}]\n" + "".join(f"{k} = {v}\n" for k, v in values.items()))
 
-    for line in lines:
-        name = registration(line)
-        # Nie aufgeben. Ohne diese Werte bleibt Asterisk nach einer einzigen Ablehnung oder zehn
-        # Minuten ohne Fritzbox fuer immer abgemeldet, auch wenn sie laengst wieder da ist.
-        section(name, type="registration", transport="transport-udp", outbound_auth=f"{name}_auth", server_uri=f"sip:{box}",
-                client_uri=f"sip:{line['user']}@{box}", contact_user=line["user"] if line is first else f"leitung{line['id']}",
-                max_retries=1000000, retry_interval=60, forbidden_retry_interval=120, fatal_retry_interval=120,
-                max_random_initial_delay=1)  # sonst bis zu zehn Sekunden Verzoegerung beim Veroeffentlichen
-        section(f"{name}_auth", type="auth", auth_type="userpass", username=line["user"], password=known[line["password"]].replace(";", "\\;"))
-    auth = f"{registration(first)}_auth"
-    # Die Fritzbox meldet sich mit dem Konto des angerufenen Anschlusses. from_user bleibt weg,
-    # sonst fehlt der Anzeigename (siehe [anzeige] in extensions.conf).
-    section("fritzbox_endpoint", type="endpoint", transport="transport-udp", context="incoming_calls", disallow="all", allow="g722,alaw,ulaw",
-            direct_media="yes", rtp_symmetric="yes", force_rport="yes", send_pai="yes", send_rpid="yes", rewrite_contact="yes",
-            auth=",".join(f"{registration(line)}_auth" for line in lines), outbound_auth=auth, aors="fritzbox_aor", identify_by="ip", from_domain=box)
-    section("fritzbox_aor", type="aor", contact=f"sip:{box}:5060")
-    section("fritzbox_identify", type="identify", endpoint="fritzbox_endpoint", match=box)
-    # Nur Ueberwachung (Antwortzeit). Bewusst getrennt von fritzbox_aor: Antwortet die Fritzbox nicht
-    # auf OPTIONS, bleiben Anrufe moeglich. Asterisk pingt nur Adressen, die zu einem Endpunkt gehoeren.
-    section("fritzbox_monitor", type="endpoint", transport="transport-udp", context="gesperrt", disallow="all", allow="alaw", identify_by="ip",
-            auth=auth, outbound_auth=auth, from_user=first["user"], from_domain=box, aors="fritzbox_monitor_aor")
-    section("fritzbox_monitor_aor", type="aor", contact=f"sip:{box}:5060", qualify_frequency=30, qualify_timeout="3.0")
+    for key in sorted({line["box"] for line in usable}):
+        lines, box, prefix = [line for line in usable if line["box"] == key], addresses[key], key or FRITZBOX
+        first = min(lines, key=lambda line: line["id"])
+        for line in lines:
+            name = registration(line)
+            # Nie aufgeben. Ohne diese Werte bleibt Asterisk nach einer einzigen Ablehnung oder zehn
+            # Minuten ohne Fritzbox fuer immer abgemeldet, auch wenn sie laengst wieder da ist.
+            section(name, type="registration", transport="transport-udp", outbound_auth=f"{name}_auth", server_uri=f"sip:{box}",
+                    client_uri=f"sip:{line['user']}@{box}", contact_user=line["user"] if line is main else f"leitung{line['id']}",
+                    max_retries=1000000, retry_interval=60, forbidden_retry_interval=120, fatal_retry_interval=120,
+                    max_random_initial_delay=1)  # sonst bis zu zehn Sekunden Verzoegerung beim Veroeffentlichen
+            section(f"{name}_auth", type="auth", auth_type="userpass", username=line["user"], password=known[line["password"]].replace(";", "\\;"))
+        auth = f"{registration(first)}_auth"
+        # Mit mehreren Gegenstellen laeuft der Ton immer ueber Asterisk, sie muessten sich sonst direkt erreichen (direct_media).
+        # Die Fritzbox meldet sich mit dem Konto des angerufenen Anschlusses. from_user bleibt weg,
+        # sonst fehlt der Anzeigename (siehe [anzeige] in extensions.conf).
+        section(f"{prefix}_endpoint", type="endpoint", transport="transport-udp", context="incoming_calls", disallow="all", allow="g722,alaw,ulaw",
+                direct_media="no" if several else "yes", rtp_symmetric="yes", force_rport="yes", send_pai="yes", send_rpid="yes", rewrite_contact="yes",
+                auth=",".join(f"{registration(line)}_auth" for line in lines), outbound_auth=auth, aors=f"{prefix}_aor", identify_by="ip", from_domain=box)
+        section(f"{prefix}_aor", type="aor", contact=f"sip:{box}:5060")
+        section(f"{prefix}_identify", type="identify", endpoint=f"{prefix}_endpoint", match=box)
+        # Nur Ueberwachung (Antwortzeit). Bewusst getrennt von fritzbox_aor: Antwortet die Fritzbox nicht
+        # auf OPTIONS, bleiben Anrufe moeglich. Asterisk pingt nur Adressen, die zu einem Endpunkt gehoeren.
+        section(f"{prefix}_monitor", type="endpoint", transport="transport-udp", context="gesperrt", disallow="all", allow="alaw", identify_by="ip",
+                auth=auth, outbound_auth=auth, from_user=first["user"], from_domain=box, aors=f"{prefix}_monitor_aor")
+        section(f"{prefix}_monitor_aor", type="aor", contact=f"sip:{box}:5060", qualify_frequency=30, qualify_timeout="3.0")
     return "".join(out)
 
 
@@ -1132,7 +1172,7 @@ def upgrade(config):
         except (KeyError, TypeError, AttributeError):
             pass
     if config.get("schema") == 7 and isinstance(config.get("times"), list):
-        config = {**config, "schema": 8, "cases": [], "times": [{**t, "kind": "week"} if isinstance(t, dict) else t for t in config["times"]]}
+        config = {**config, "schema": 8, "cases": [], "boxes": [], **{key: [{"box": "", **x} if isinstance(x, dict) else x for x in config[key]] for key in ("lines", "phones") if isinstance(config.get(key), list)}, "times": [{**t, "kind": "week"} if isinstance(t, dict) else t for t in config["times"]]}
     return config
 
 

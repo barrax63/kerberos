@@ -88,6 +88,7 @@
   const passed = (flows) => flows.length === 1 ? flows[0] : { name: flows.map((f) => f.name).join(" → "), ring: flows.some((f) => f.ring), voicemail: flows.some((f) => f.voicemail) };
   // Der Ablauf, den der Anrufer erlebt hat. Aeltere Anrufe haben keinen vermerkt, damals hing er an der Liste
   const flowOf = (call) => call.flow ? passed(call.flow.split("+").map((id) => state?.flows[id] || { name: id })) : { whitelist: { name: tr`Direkt durch`, ring: true }, blacklist: { name: "Hotline" } }[call.path] || { name: tr`Warteschleife`, ring: true };
+  const onlyFritzbox = (status) => Object.keys(status.boxes).every((id) => id === "fritzbox");
   const isHotline = (call) => !flowOf(call).ring && !flowOf(call).voicemail;
   const matches = (...texts) => {
     const q = query.trim().toLowerCase(), digits = q.replace(/[\s/()-]/g, "");
@@ -325,7 +326,7 @@
         const ok = s.running && s.registered;
         const todays = state.calls.filter((c) => c.start >= today);
         status.replaceChildren(
-          h("div", {}, h("dl", {}, h("dt", {}, tr`Telefonanlage`), h("dd", { class: "line" }, h("span", { class: `lamp ${ok ? "on" : ""}` }), ok ? tr`Mit der Fritzbox verbunden` : s.running ? tr`Nicht bei der Fritzbox angemeldet` : tr`Asterisk antwortet nicht`))),
+          h("div", {}, h("dl", {}, h("dt", {}, tr`Telefonanlage`), h("dd", { class: "line" }, h("span", { class: `lamp ${ok ? "on" : ""}` }), ok ? (onlyFritzbox(s) ? tr`Mit der Fritzbox verbunden` : tr`Verbunden`) : s.running ? (onlyFritzbox(s) ? tr`Nicht bei der Fritzbox angemeldet` : tr`Nicht angemeldet`) : tr`Asterisk antwortet nicht`))),
           cell(tr`Aktive Anrufe`, s.active ? h("a", { href: "/live/" }, s.active) : 0), cell(tr`Anrufe heute`, todays.length),
           cell(tr`Hotline, 30 Tage`, state.month.filter(isHotline).reduce((sum, c) => sum + c.count, 0)));
         list.replaceChildren(state.calls.length ? h("ul", { class: "rows" }, state.calls.slice(0, 8).map((c) => callRow(c, true))) : empty(tr`Noch keine Anrufe aufgezeichnet. Der Verlauf beginnt mit dem nächsten Anruf.`));
@@ -569,7 +570,7 @@
 
   // ---- Verwaltung ----
   const EVENTS = { login: tr`Angemeldet`, "login-password": tr`Passwort`, "login-totp": "TOTP-Code", "login-locked": tr`Anmeldung (gesperrt)`, logout: tr`Abgemeldet`, "logout-all": tr`Überall abgemeldet`, "list-change": tr`Liste geändert`, "lists-export": tr`Listen heruntergeladen`, "recording-open": tr`Aufnahme geöffnet`, "recording-delete": tr`Aufnahme gelöscht`, "live-listen": tr`Mitgehört`, "config-draft": tr`Entwurf gespeichert`, "config-discard": tr`Entwurf verworfen`, "config-publish": tr`Einrichtung veröffentlicht`, "config-export": tr`Einrichtung heruntergeladen`, code: "TOTP-Code", "sound-add": tr`Ansage hinzugefügt`, "sound-edit": tr`Ansage umbenannt`, "sound-delete": tr`Ansage gelöscht`, "system-save": tr`Land oder Löschfrist geändert`, switch: tr`Schalter umgelegt`, cleanup: tr`Automatisch gelöscht`, "backup-export": tr`Sicherung heruntergeladen`, "sound-restore": tr`Ansage aus Sicherung`, "mail-save": tr`E-Mail eingestellt`, "mail-test": tr`Testnachricht verschickt`, "user-first": tr`Kerberos eingerichtet`, "user-invite": tr`Benutzer eingeladen`, "user-join": tr`Einladung angenommen`, "user-role": tr`Rolle geändert`, "user-remove": tr`Benutzer entfernt` };
-  const STATES = { ok: tr`Verbunden`, unregistered: tr`Nicht angemeldet`, unreachable: tr`Fritzbox antwortet nicht`, stopped: tr`Asterisk antwortet nicht` };
+  const STATES = { ok: tr`Verbunden`, unregistered: tr`Nicht angemeldet`, unreachable: tr`Gegenstelle antwortet nicht`, stopped: tr`Asterisk antwortet nicht` };
   const span = (sec) => sec < 60 ? `${sec} s` : sec < 3600 ? `${Math.floor(sec / 60)} min` : sec < 86400 ? `${Math.floor(sec / 3600)} h ${Math.floor(sec % 3600 / 60)} min` : `${Math.floor(sec / 86400)} d ${Math.floor(sec % 86400 / 3600)} h`;
   PAGES["/live/"] = livePage;
   PAGES["/admin/"] = (root) => {
@@ -616,7 +617,7 @@
       const bad = d.samples.filter((p) => p[1] !== "ok").length, share = d.samples.length ? 100 - bad / d.samples.length * 100 : 0;
       const table = (heads, rows, name) => h("div", { class: "table-wrap", ...(name ? { "data-scroll": name, tabindex: 0, role: "region", "aria-label": name } : {}) }, h("table", {}, h("thead", {}, h("tr", {}, heads.map((x) => h("th", { scope: "col" }, x)))), h("tbody", {}, rows.map((row) => h("tr", {}, row.map((x) => h("td", {}, x)))))));
       body.replaceChildren(
-        h("div", { class: "status" }, h("div", {}, h("dl", {}, h("dt", {}, tr`Verbindung zur Fritzbox`), h("dd", { class: "line" }, lamp(ok), STATES[!d.running ? "stopped" : !d.registered ? "unregistered" : d.reachable === false ? "unreachable" : "ok"]))),
+        h("div", { class: "status" }, h("div", {}, h("dl", {}, h("dt", {}, onlyFritzbox(d) ? tr`Verbindung zur Fritzbox` : tr`Verbindung`), h("dd", { class: "line" }, lamp(ok), STATES[!d.running ? "stopped" : !d.registered ? "unregistered" : d.reachable === false ? "unreachable" : "ok"]))),
           cell(tr`Antwortzeit`, d.rtt === null ? "–" : `${d.rtt.toLocaleString(LOCALE)} ms`), cell(tr`Aktive Anrufe`, d.active), cell(tr`Verfügbar`, `${(Math.floor(share * 10) / 10).toLocaleString(LOCALE)} %`)),
         h("div", { class: "detail" }, h("div", { class: "stack" },
           h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Antwortzeit in Millisekunden`), h("span", { class: "dim" }, tr`Seit ${day(new Date(d.since * 1000))}, ${time(new Date(d.since * 1000))}, höchstens 24 Stunden`)), h("div", { class: "history" }, history(d))),
@@ -625,7 +626,7 @@
           h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Zustandswechsel`)), table([tr`Zeit`, tr`Zustand`], d.changes.map((c) => { const t = new Date(c.time * 1000); return [`${day(t)}, ${t.toLocaleTimeString(LOCALE)}`, h("span", {}, lamp(c.state === "ok"), " ", STATES[c.state])]; }), tr`Zustandswechsel`))),
           h("section", { class: "panel flow-panel" }, h("header", {}, h("h2", {}, tr`Sicherheitsprotokoll`), h("button", { type: "button", class: "btn", onclick: () => dialog(tr`Überall abmelden?`, h("p", {}, tr`Alle Geräte müssen sich danach neu anmelden, auch dieses.`), async () => { await request("/api/logout-all", {}); location.assign("/login"); }, { label: tr`Überall abmelden`, danger: true }) }, icon("logout"), tr`Überall abmelden`)),
             d.security.audit.length ? table([tr`Zeit`, tr`Ereignis`, tr`Adresse`, tr`Einzelheiten`], d.security.audit.map((l) => { const t = new Date(l.time); return [`${day(t)}, ${t.toLocaleTimeString(LOCALE)}`, h("span", {}, lamp(l.success), " ", `${EVENTS[l.event] || l.event}${l.success ? "" : tr` abgelehnt`}`), l.client, h("span", { class: "what" }, [l.user && tr`Benutzer: ${l.user}`, l.target && tr`Betrifft: ${l.target}`, l.version && `Version ${l.version}`, l.event === "cleanup" ? tr`${l.file} Anrufe und Aufnahmen` : l.file, l.call, l.removed && tr`Entfernt: ${l.removed}`, l.added && tr`Eingetragen: ${l.added}`].filter(Boolean).join(" · "))]; }), tr`Sicherheitsprotokoll`) : empty(tr`Noch keine Einträge.`))),
-          h("div", { class: "stack" }, h("section", { class: "panel" }, h("header", {}, h("h2", {}, "PJSIP")), facts([...d.lines.map((l) => [d.lines.length > 1 ? lineName(l.line) || tr`Anschluss ${l.line}` : tr`Anmeldung`, l.registered ? tr`Angemeldet${l.expires === null ? "" : tr`, erneuert in ${l.expires} s`}` : tr`Nicht angemeldet`]), [tr`Erreichbar`, d.reachable === null ? tr`Noch nicht gemessen` : d.reachable ? tr`Ja` : tr`Nein`], [tr`Fritzbox`, d.server], [tr`Benutzer`, d.user], ["Transport", d.transport], ["Codecs", d.codecs.map((c) => c.toUpperCase()).join(", ")]])),
+          h("div", { class: "stack" }, h("section", { class: "panel" }, h("header", {}, h("h2", {}, "PJSIP")), facts([...d.lines.map((l) => [d.lines.length > 1 ? lineName(l.line) || tr`Anschluss ${l.line}` : tr`Anmeldung`, l.registered ? tr`Angemeldet${l.expires === null ? "" : tr`, erneuert in ${l.expires} s`}` : tr`Nicht angemeldet`]), ...(Object.keys(d.boxes).length ? Object.entries(d.boxes) : [["", null]]).map(([id, up]) => [Object.keys(d.boxes).length > 1 ? tr`${state?.boxes[id] || id} erreichbar` : tr`Erreichbar`, up === null ? tr`Noch nicht gemessen` : up ? tr`Ja` : tr`Nein`]), [state?.boxes[Object.keys(d.boxes)[0]] || tr`Fritzbox`, d.server], [tr`Benutzer`, d.user], ["Transport", d.transport], ["Codecs", d.codecs.map((c) => c.toUpperCase()).join(", ")]])),
             h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Asterisk")), facts([["Version", d.version], [tr`Läuft seit`, d.running ? span(d.uptime) : tr`Läuft nicht`]])),
             h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Sicherheit`)), facts([[tr`Angemeldete Geräte`, String(d.security.sessions)]])), people && peoplePanel())));
       body.querySelectorAll("td .lamp").forEach((l) => { l.style.display = "inline-block"; });
@@ -708,28 +709,54 @@
       dialog(tr`Adresse der Fritzbox`, field(tr`IP-Adresse`, { name: "address", required: true, maxlength: 15, placeholder: "192.168.178.1", value: now().fritzbox }, tr`In der Fritzbox unter Heimnetz, Netzwerk, Netzwerkeinstellungen.`),
         (form) => saveDraft({ ...now(), fritzbox: form.get("address").trim() }, noteOr(tr`Adresse der Fritzbox geändert`)), { label: tr`Als Entwurf speichern` });
     }
+    const boxName = (config, id) => id ? config.boxes.find((x) => x.id === id)?.name || id : tr`Fritzbox`;
+    // Auswahl der Gegenstelle, nur wenn es mehrere gibt
+    const boxPick = (config, chosen, changed) => config.boxes.length ? h("label", {}, tr`Gegenstelle`, h("select", { name: "box", onchange: (e) => changed(e.target.value) }, [["", tr`Fritzbox`], ...config.boxes.map((x) => [x.id, x.name])].map(([id, text]) => h("option", { value: id, selected: id === chosen }, text)))) : null;
+    function otherBoxDialog(other) {
+      dialog(other ? tr`Gegenstelle bearbeiten` : tr`Gegenstelle hinzufügen`, [
+        h("p", { class: "dim" }, tr`Eine andere Telefonanlage oder ein SBC in deinem Heimnetz. Richte dort ein Konto für Kerberos ein, das nicht nach draußen telefonieren darf.`),
+        field("Name", { name: "name", required: true, maxlength: 60, placeholder: tr`Zum Beispiel Büroanlage`, value: other?.name }),
+        field(tr`IP-Adresse`, { name: "address", required: true, maxlength: 15, placeholder: "192.168.178.20", value: other?.address }, tr`Sie muss immer gleich bleiben, an ihr erkennt Kerberos die Anlage.`),
+      ], (form) => {
+        const config = now(), entry = { id: other?.id || `g${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), address: form.get("address").trim() };
+        config.boxes = other ? config.boxes.map((x) => x.id === other.id ? entry : x) : [...config.boxes, entry];
+        return saveDraft(config, noteOr(other ? tr`Gegenstelle geändert` : tr`Gegenstelle hinzugefügt`));
+      }, { label: tr`Als Entwurf speichern` });
+    }
+    function dropBox(other) {
+      const config = now(), users = [...config.lines.filter((l) => l.box === other.id).map((l) => l.name || tr`Anschluss ${l.id}`), ...config.phones.filter((p) => p.box === other.id).map((p) => p.name)];
+      if (users.length) return toast(tr`„${other.name}“ wird noch benutzt: ${users.join(", ")}.`);
+      drop("boxes", other, tr`Gegenstelle entfernt`);
+    }
     function lineDialog(line) {
       const stored = line && data.passwords.includes(line.password); // fehlt nach dem Einlesen auf einer anderen Anlage
       const config = now(), id = line?.id || [1, 2, 3, 4, 5].find((n) => !config.lines.some((l) => l.id === n));
-      dialog(line ? tr`Anschluss bearbeiten` : tr`Anschluss hinzufügen`, [
-        h("p", { class: "dim" }, tr`Jede Rufnummer braucht in der Fritzbox ein eigenes IP-Telefon, das nur auf diese Nummer reagiert.`),
-        !config.fritzbox && field(tr`IP-Adresse der Fritzbox`, { name: "address", required: true, maxlength: 15, placeholder: "192.168.178.1" }),
+      const fritz = h("div", {}, h("p", { class: "dim" }, tr`Jede Rufnummer braucht in der Fritzbox ein eigenes IP-Telefon, das nur auf diese Nummer reagiert.`),
+        !config.fritzbox && field(tr`IP-Adresse der Fritzbox`, { name: "address", required: true, maxlength: 15, placeholder: "192.168.178.1" }));
+      const choose = (box) => { fritz.hidden = Boolean(box); const address = fritz.querySelector("input"); if (address) address.disabled = Boolean(box); };
+      choose(line?.box || "");
+      dialog(line ? tr`Anschluss bearbeiten` : tr`Anschluss hinzufügen`, [boxPick(config, line?.box || "", choose), fritz,
         field("Name", { name: "name", maxlength: 60, placeholder: tr`Zum Beispiel die Rufnummer`, value: line?.name }, tr`Steht im Anrufverlauf.`),
         field(tr`Benutzername des IP-Telefons`, { name: "user", required: true, minlength: 2, maxlength: 32, autocapitalize: "none", spellcheck: "false", value: line?.user }),
         field(tr`Kennwort des IP-Telefons`, { name: "password", type: "password", required: !stored, maxlength: 128, autocomplete: "new-password", placeholder: stored ? tr`Leer lassen, um es zu behalten` : undefined }, tr`Lässt sich später nur ersetzen, nicht mehr anzeigen.`),
       ], (form) => {
-        const entry = { id, name: form.get("name").trim().replace(/\s+/g, " "), user: form.get("user").trim(), password: line?.password || "" }, password = form.get("password");
+        const entry = { id, name: form.get("name").trim().replace(/\s+/g, " "), user: form.get("user").trim(), password: line?.password || "", box: form.get("box") || "" }, password = form.get("password");
         config.lines = [...config.lines.filter((l) => l.id !== id), entry].sort((a, b) => a.id - b.id);
         if (form.get("address")) config.fritzbox = form.get("address").trim();
         return saveDraft(config, noteOr(line ? tr`Anschluss geändert` : tr`Anschluss hinzugefügt`), password ? { [id]: password } : {});
       }, { label: tr`Als Entwurf speichern` });
     }
     function phoneDialog(phone) {
+      const config = now(), hint = h("small", { class: "dim" }), number = h("input", { autocomplete: "off", name: "number", required: true, maxlength: 5, value: phone?.number });
+      const choose = (box) => {
+        number.pattern = box ? "\\*\\*[1-689][0-9]{0,2}|[1-9][0-9]{1,3}" : "\\*\\*[1-689][0-9]{0,2}"; number.placeholder = box ? "21" : "**610"; number.title = box ? tr`Zwei bis vier Ziffern, ohne 0 am Anfang` : tr`Zum Beispiel **610`;
+        hint.textContent = box ? tr`Die Nummer, unter der die andere Anlage das Telefon kennt.` : tr`In der Fritzbox unter Telefonie, Telefoniegeräte.`;
+      };
+      choose(phone?.box || "");
       dialog(phone ? tr`Haustelefon bearbeiten` : tr`Haustelefon hinzufügen`, [
-        field("Name", { name: "name", required: true, maxlength: 60, value: phone?.name }),
-        field(tr`Interne Nummer`, { name: "number", required: true, maxlength: 5, pattern: "\\*\\*[1-689][0-9]{0,2}", title: tr`Zum Beispiel **610`, placeholder: "**610", value: phone?.number }, tr`In der Fritzbox unter Telefonie, Telefoniegeräte.`),
+        field("Name", { name: "name", required: true, maxlength: 60, value: phone?.name }), boxPick(config, phone?.box || "", choose), h("label", {}, tr`Interne Nummer`, number, hint),
       ], (form) => {
-        const entry = { id: phone?.id || `t${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), number: form.get("number").trim() };
+        const entry = { id: phone?.id || `t${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), number: form.get("number").trim(), box: form.get("box") || "" };
         const config = now();
         config.phones = phone ? config.phones.map((p) => p.id === phone.id ? entry : p) : [...config.phones, entry];
         return saveDraft(config, noteOr(phone ? tr`Haustelefon geändert` : tr`Haustelefon hinzugefügt`));
@@ -749,8 +776,10 @@
       const config = now();
       return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Anschlüsse`), config.lines.length < 5 && iconButton("plus", tr`Anschluss hinzufügen`, () => lineDialog())), h("ul", { class: "rows items" },
         item(tr`Fritzbox`, config.fritzbox || tr`Noch nicht eingetragen`, iconButton("edit", tr`Adresse der Fritzbox ändern`, boxDialog)),
-        config.lines.map((l) => item(l.name || tr`Anschluss ${l.id}`, tr`Benutzer ${l.user}`, iconButton("edit", tr`Anschluss bearbeiten`, () => lineDialog(l)), iconButton("trash", tr`Anschluss entfernen`, () => drop("lines", l, tr`Anschluss entfernt`), "delete")))),
-        config.lines.length ? null : empty(tr`Ohne Anschluss kommen keine Anrufe an.`));
+        config.boxes.map((x) => item(x.name, x.address, iconButton("edit", tr`Gegenstelle bearbeiten`, () => otherBoxDialog(x)), iconButton("trash", tr`Gegenstelle entfernen`, () => dropBox(x), "delete"))),
+        config.lines.map((l) => item(l.name || tr`Anschluss ${l.id}`, l.box ? tr`Benutzer ${l.user} an ${boxName(config, l.box)}` : tr`Benutzer ${l.user}`, iconButton("edit", tr`Anschluss bearbeiten`, () => lineDialog(l)), iconButton("trash", tr`Anschluss entfernen`, () => drop("lines", l, tr`Anschluss entfernt`), "delete")))),
+        config.lines.length ? null : empty(tr`Ohne Anschluss kommen keine Anrufe an.`),
+        config.boxes.length < 2 ? h("p", { class: "below" }, h("button", { type: "button", class: "btn small", onclick: () => otherBoxDialog() }, icon("plus"), tr`Weitere Gegenstelle`)) : null);
     }
     // ---- Regeln: je Anschluss und Liste ein Ablauf, zu bestimmten Zeiten ein anderer ----
     const CALLERS = { whitelist: "Whitelist", blacklist: "Blacklist", unbekannt: tr`Alle anderen` };
@@ -1097,7 +1126,7 @@
     function phonesPanel() {
       const config = now();
       return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Haustelefone`), iconButton("plus", tr`Haustelefon hinzufügen`, () => phoneDialog())), h("ul", { class: "rows items" },
-        config.phones.map((p) => item(p.name, p.number, iconButton("edit", tr`Haustelefon bearbeiten`, () => phoneDialog(p)), config.phones.length > 1 && iconButton("trash", tr`Haustelefon entfernen`, () => drop("phones", p, tr`Haustelefon entfernt`), "delete")))));
+        config.phones.map((p) => item(p.name, p.box ? tr`${p.number} an ${boxName(config, p.box)}` : p.number, iconButton("edit", tr`Haustelefon bearbeiten`, () => phoneDialog(p)), config.phones.length > 1 && iconButton("trash", tr`Haustelefon entfernen`, () => drop("phones", p, tr`Haustelefon entfernt`), "delete")))));
     }
 
     // Zeilenweiser Vergleich je Abschnitt
@@ -1114,7 +1143,7 @@
       return out.length ? h("ul", { class: "changes" }, out) : h("p", { class: "dim" }, tr`Der Entwurf gleicht der aktiven Version.`);
     }
     function publishDialog() {
-      dialog(tr`Entwurf veröffentlichen?`, [h("p", {}, tr`Die Änderungen gelten ab dem nächsten Anruf. Die jetzige Version bleibt erhalten und lässt sich zurückholen. Bei geänderten Anschlüssen wartet Kerberos bis zu 20 Sekunden auf die Anmeldung an der Fritzbox.`), hintList(data.hints),
+      dialog(tr`Entwurf veröffentlichen?`, [h("p", {}, tr`Die Änderungen gelten ab dem nächsten Anruf. Die jetzige Version bleibt erhalten und lässt sich zurückholen. Bei geänderten Anschlüssen wartet Kerberos bis zu 20 Sekunden auf die Anmeldung.`), hintList(data.hints),
         h("label", {}, "TOTP-Code", h("input", { name: "code", class: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9 ]{6,7}", maxlength: 7, required: true }))],
       (form) => send("publish", { code: form.get("code") }, tr`Veröffentlicht, gilt ab dem nächsten Anruf`), { label: tr`Veröffentlichen` }).querySelector("[name=code]").focus();
     }
