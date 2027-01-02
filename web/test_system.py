@@ -86,6 +86,34 @@ class System(unittest.TestCase):
         with open(agent.EVENTS) as f:
             self.assertEqual(f.read(), f'"{new}.5","Y"\n')
 
+    def test_publishing_notices_a_missing_module(self):
+        text = "[ablauf-a]\nexten => s,1,Gosub(aufzeichnen,s,1)\n"
+        answers = {"dialplan show": "[ Context 'ablauf-a' created by 'pbx_config' ]", "dialplan show globals": "   KERBEROS_VERSION=3\n"}
+        for about, fine in (("  -= Info about application 'MixMonitor' =- \n", True), ("Your application(s) is (are) not registered\nCommand 'core show application MixMonitor' failed.\n", False), ("", False)):
+            with mock.patch.object(agent, "run", lambda command: answers.get(command, about)):
+                self.assertEqual(agent.loaded(text, 3), fine, about)
+
+    def test_clear(self):
+        for name in ("a.wav16", "b-nachricht.wav16", "c.WAV", "notiz.txt", "stimme/a.wav16"):
+            open(os.path.join(self.recordings, name), "w").close()
+        for path, text in ((agent.CALLS, "1000,unbekannt,,1,,,a\ntelefon,a,1\n2000,unbekannt,,1,,,b\n"), (agent.EVENTS, '"1000.5","X"\n')):
+            with open(path, "w") as f:
+                f.write(text)
+        for busy in ("1 active channel\n", "10 active channels\n", ""):  # leer: Asterisk antwortet nicht
+            with mock.patch.object(agent, "run", lambda command: busy):
+                self.assertEqual([agent.clear({"clear": what}) for what in ("calls", "recordings")], [None, None])
+        self.assertEqual(len(os.listdir(self.recordings)), 5)
+        self.assertEqual(agent.clear({"clear": "recordings"}), 3)
+        self.assertEqual(sorted(os.listdir(self.recordings)), ["notiz.txt", "stimme"])
+        self.assertEqual(os.listdir(os.path.join(self.recordings, "stimme")), [])
+        self.assertGreater(os.path.getsize(agent.CALLS), 0)
+        self.assertEqual(agent.clear({"clear": "calls"}), 2)
+        self.assertEqual([os.path.getsize(path) for path in (agent.CALLS, agent.EVENTS)], [0, 0])
+        self.assertEqual([agent.clear({"clear": what}) for what in ("calls", "recordings")], [0, 0])
+        for what in ("", "..", None, ["calls"]):
+            with self.assertRaises(ValueError):
+                agent.clear({"clear": what})
+
     def test_new_installation_speaks_the_language(self):
         anlage.start()
         sprache.use("en")

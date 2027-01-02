@@ -66,7 +66,7 @@ GET_RIGHTS = (("/api/state", None), ("/api/admin", "admin"), ("/api/live/audio/"
               ("/api/calls/", "calls"), ("/lists/listen.conf", "lists"), ("/recordings/file/", "recordings"),
               ("/api/config/export", "config"), ("/api/backup", "publish"), ("/api/config", "config"),
               ("/api/sounds/file/", "config"), ("/api/sounds", "config"), ("/api/users", "users"))
-POST_RIGHTS = {"/api/logout": None, "/api/logout-all": "admin", "/api/lists": "lists", "/api/switch": "switch", "/api/lists/import": "publish", "/api/system": "publish", "/api/sounds/restore": "publish", "/api/recordings/delete": "delete",
+POST_RIGHTS = {"/api/logout": None, "/api/logout-all": "admin", "/api/lists": "lists", "/api/switch": "switch", "/api/lists/import": "publish", "/api/system": "publish", "/api/sounds/restore": "publish", "/api/recordings/delete": "delete", "/api/clear": "delete",
                "/api/config/draft": "config", "/api/config/check": "config", "/api/config/try": "config", "/api/config/discard": "config", "/api/config/restore": "config", "/api/config/publish": "publish",
                "/api/sounds/add": "config", "/api/sounds/edit": "config", "/api/sounds/delete": "config",
                "/api/mail/save": "publish", "/api/mail/test": "publish",
@@ -1513,6 +1513,18 @@ class Handler(BaseHTTPRequestHandler):
                     raise UserError(tr("Die Aufnahme gibt es nicht mehr."))
                 self.audit("recording-delete", file=name)  # erst protokollieren, dann loeschen
                 agent(delete=name)
+            elif self.path == "/api/clear":
+                what = form.get("what")
+                if what not in ("calls", "recordings"):
+                    raise UserError(tr("Anfrage ungültig"))
+                if MONITOR.active_ids():
+                    raise UserError(tr("Gerade läuft ein Anruf. Bitte danach leeren."))
+                self.confirm_code(account, form.get("code"))
+                self.audit(f"clear-{what}")  # erst protokollieren, dann loeschen
+                count = agent(wait=60, clear=what)
+                if count is None:
+                    raise UserError(tr("Gerade läuft ein Anruf, oder Asterisk antwortet nicht. Es wurde nichts gelöscht."))
+                return self.json(200, {"count": count})
             elif self.path.startswith("/api/sounds/"):
                 action = self.path.rpartition("/")[2]
                 name = change_sound(action, form, account)

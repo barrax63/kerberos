@@ -318,10 +318,11 @@
       root.append(head(tr`Übersicht`, addButton()), start, status, switches, h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Letzte Anrufe`), h("a", { href: "/calls/" }, tr`Alle Anrufe`)), list));
       return () => {
         start.hidden = state.ready;
-        switches.hidden = !state.switches.length;
-        switches.replaceChildren(h("header", {}, h("h2", {}, tr`Schalter`)), h("ul", { class: "rows items" }, state.switches.map((s) => h("li", {},
+        const none = !state.switches.length; switches.hidden = none && (!state.ready || !state.me.rights.includes("config"));
+        switches.replaceChildren(...(none ? [h("header", {}, h("h2", {}, tr`Schalter`), h("a", { class: "btn", href: "/setup/", onclick: () => { wantSwitch = true; } }, icon("plus"), tr`Schalter anlegen`)),
+          h("div", { class: "note-box" }, h("p", {}, tr`Damit änderst du mit einem Klick, was Anrufer erleben, zum Beispiel im Urlaub. Ein Schalter erscheint hier, sobald er veröffentlicht ist.`))] : [h("header", {}, h("h2", {}, tr`Schalter`)), h("ul", { class: "rows items" }, state.switches.map((s) => h("li", {},
           h("div", { class: "who" }, h("strong", {}, s.name), h("span", { class: "line" }, h("span", { class: `lamp ${s.until ? "on" : "off"}` }), s.until ? tr`An, ${untilText(s.until)}` : tr`Aus`)),
-          h("div", { class: "tools", "data-right": "switch" }, h("button", { type: "button", class: "btn", "aria-label": s.until ? tr`„${s.name}“ ausschalten` : tr`„${s.name}“ einschalten`, onclick: () => s.until ? setSwitch(s, 0).catch((err) => toast(err.message)) : switchDialog(s) }, s.until ? tr`Ausschalten` : tr`Einschalten`))))));
+          h("div", { class: "tools", "data-right": "switch" }, h("button", { type: "button", class: "btn", "aria-label": s.until ? tr`„${s.name}“ ausschalten` : tr`„${s.name}“ einschalten`, onclick: () => s.until ? setSwitch(s, 0).catch((err) => toast(err.message)) : switchDialog(s) }, s.until ? tr`Ausschalten` : tr`Einschalten`)))))]));
         const s = state.status, today = new Date().setHours(0, 0, 0, 0) / 1000;
         const ok = s.running && s.registered;
         const todays = state.calls.filter((c) => c.start >= today);
@@ -569,7 +570,7 @@
   }
 
   // ---- Verwaltung ----
-  const EVENTS = { login: tr`Angemeldet`, "login-password": tr`Passwort`, "login-totp": "TOTP-Code", "login-locked": tr`Anmeldung (gesperrt)`, logout: tr`Abgemeldet`, "logout-all": tr`Überall abgemeldet`, "list-change": tr`Liste geändert`, "lists-export": tr`Listen heruntergeladen`, "recording-open": tr`Aufnahme geöffnet`, "recording-delete": tr`Aufnahme gelöscht`, "live-listen": tr`Mitgehört`, "config-draft": tr`Entwurf gespeichert`, "config-discard": tr`Entwurf verworfen`, "config-publish": tr`Einrichtung veröffentlicht`, "config-export": tr`Einrichtung heruntergeladen`, code: "TOTP-Code", "sound-add": tr`Ansage hinzugefügt`, "sound-edit": tr`Ansage umbenannt`, "sound-delete": tr`Ansage gelöscht`, "system-save": tr`Land oder Löschfrist geändert`, switch: tr`Schalter umgelegt`, cleanup: tr`Automatisch gelöscht`, "backup-export": tr`Sicherung heruntergeladen`, "sound-restore": tr`Ansage aus Sicherung`, "mail-save": tr`E-Mail eingestellt`, "mail-test": tr`Testnachricht verschickt`, "user-first": tr`Kerberos eingerichtet`, "user-invite": tr`Benutzer eingeladen`, "user-join": tr`Einladung angenommen`, "user-role": tr`Rolle geändert`, "user-remove": tr`Benutzer entfernt` };
+  const EVENTS = { login: tr`Angemeldet`, "login-password": tr`Passwort`, "login-totp": "TOTP-Code", "login-locked": tr`Anmeldung (gesperrt)`, logout: tr`Abgemeldet`, "logout-all": tr`Überall abgemeldet`, "list-change": tr`Liste geändert`, "lists-export": tr`Listen heruntergeladen`, "recording-open": tr`Aufnahme geöffnet`, "recording-delete": tr`Aufnahme gelöscht`, "live-listen": tr`Mitgehört`, "config-draft": tr`Entwurf gespeichert`, "config-discard": tr`Entwurf verworfen`, "config-publish": tr`Einrichtung veröffentlicht`, "config-export": tr`Einrichtung heruntergeladen`, code: "TOTP-Code", "sound-add": tr`Ansage hinzugefügt`, "sound-edit": tr`Ansage umbenannt`, "sound-delete": tr`Ansage gelöscht`, "system-save": tr`Land oder Löschfrist geändert`, switch: tr`Schalter umgelegt`, cleanup: tr`Automatisch gelöscht`, "clear-calls": tr`Anrufverlauf geleert`, "clear-recordings": tr`Alle Aufnahmen gelöscht`, "backup-export": tr`Sicherung heruntergeladen`, "sound-restore": tr`Ansage aus Sicherung`, "mail-save": tr`E-Mail eingestellt`, "mail-test": tr`Testnachricht verschickt`, "user-first": tr`Kerberos eingerichtet`, "user-invite": tr`Benutzer eingeladen`, "user-join": tr`Einladung angenommen`, "user-role": tr`Rolle geändert`, "user-remove": tr`Benutzer entfernt` };
   const STATES = { ok: tr`Verbunden`, unregistered: tr`Nicht angemeldet`, unreachable: tr`Gegenstelle antwortet nicht`, stopped: tr`Asterisk antwortet nicht` };
   const span = (sec) => sec < 60 ? `${sec} s` : sec < 3600 ? `${Math.floor(sec / 60)} min` : sec < 86400 ? `${Math.floor(sec / 3600)} h ${Math.floor(sec % 3600 / 60)} min` : `${Math.floor(sec / 86400)} d ${Math.floor(sec % 86400 / 3600)} h`;
   PAGES["/live/"] = livePage;
@@ -597,6 +598,16 @@
         box.querySelector(".buttons .btn").remove();
       }, { label: tr`Einladen` });
     }
+    // ---- Gefahrenbereich ----
+    const clearDialog = (what, title, text, done) => dialog(title, [h("p", {}, text), h("p", {}, h("strong", {}, tr`Das lässt sich nicht rückgängig machen.`)), codeField()], async (form) => {
+      const { count } = await request("/api/clear", { what, code: form.get("code") });
+      if (what === "recordings" && current) stop();
+      toast(done(count)); refresh(); load();
+    }, { label: tr`Endgültig löschen`, danger: true });
+    const dangerPanel = () => h("section", { class: "panel danger-zone", "data-right": "delete" }, h("header", {}, h("h2", {}, tr`Gefahrenbereich`)), h("ul", { class: "rows items" }, [
+      [tr`Anrufverlauf leeren`, tr`Alle Anrufe mit ihren Details. Aufnahmen, Whitelist und Blacklist bleiben.`, () => clearDialog("calls", tr`Anrufverlauf leeren?`, tr`Alle Anrufe verschwinden aus dem Verlauf, auch ihre Details und die Zahlen auf der Übersicht.`, (n) => tr`${n} Anrufe gelöscht`)],
+      [tr`Aufnahmen löschen`, tr`Alle Aufnahmen und alle Nachrichten auf der Voicemail.`, () => clearDialog("recordings", tr`Alle Aufnahmen löschen?`, tr`Alle Aufnahmen werden gelöscht, auch Nachrichten auf der Voicemail, die noch niemand gehört hat.`, (n) => tr`${n} Aufnahmen gelöscht`)],
+    ].map(([title, text, act]) => h("li", {}, h("div", { class: "who" }, h("strong", {}, title), h("span", {}, text)), h("div", { class: "tools" }, h("button", { type: "button", class: "btn danger", "aria-label": title, onclick: act }, icon("trash"), tr`Löschen`))))));
     const roleDialog = (user) => dialog(tr`Rolle von ${user.name}`, [roleField(user.role), codeField()], async (form) => { await act("role", { ...Object.fromEntries(form), name: user.name }); toast(tr`Rolle geändert`); });
     const removeDialog = (user) => dialog(tr`${user.name} entfernen?`, [h("p", {}, tr`Der Zugang endet sofort, auch auf angemeldeten Geräten.`), codeField()], async (form) => { await act("remove", { code: form.get("code"), name: user.name }); toast(tr`${user.name} entfernt`); }, { label: tr`Entfernen`, danger: true });
     const peoplePanel = () => h("section", { class: "panel", "data-right": "users" }, h("header", {}, h("h2", {}, tr`Benutzer und Rollen`), iconButton("plus", tr`Benutzer einladen`, () => inviteDialog())), h("ul", { class: "rows items" }, people.users.map((u) => h("li", {},
@@ -628,14 +639,14 @@
             d.security.audit.length ? table([tr`Zeit`, tr`Ereignis`, tr`Adresse`, tr`Einzelheiten`], d.security.audit.map((l) => { const t = new Date(l.time); return [`${day(t)}, ${t.toLocaleTimeString(LOCALE)}`, h("span", {}, lamp(l.success), " ", `${EVENTS[l.event] || l.event}${l.success ? "" : tr` abgelehnt`}`), l.client, h("span", { class: "what" }, [l.user && tr`Benutzer: ${l.user}`, l.target && tr`Betrifft: ${l.target}`, l.version && `Version ${l.version}`, l.event === "cleanup" ? tr`${l.file} Anrufe und Aufnahmen` : l.file, l.call, l.removed && tr`Entfernt: ${l.removed}`, l.added && tr`Eingetragen: ${l.added}`].filter(Boolean).join(" · "))]; }), tr`Sicherheitsprotokoll`) : empty(tr`Noch keine Einträge.`))),
           h("div", { class: "stack" }, h("section", { class: "panel" }, h("header", {}, h("h2", {}, "PJSIP")), facts([...d.lines.map((l) => [d.lines.length > 1 ? lineName(l.line) || tr`Anschluss ${l.line}` : tr`Anmeldung`, l.registered ? tr`Angemeldet${l.expires === null ? "" : tr`, erneuert in ${l.expires} s`}` : tr`Nicht angemeldet`]), ...(Object.keys(d.boxes).length ? Object.entries(d.boxes) : [["", null]]).map(([id, up]) => [Object.keys(d.boxes).length > 1 ? tr`${state?.boxes[id] || id} erreichbar` : tr`Erreichbar`, up === null ? tr`Noch nicht gemessen` : up ? tr`Ja` : tr`Nein`]), [state?.boxes[Object.keys(d.boxes)[0]] || tr`Fritzbox`, d.server], [tr`Benutzer`, d.user], ["Transport", d.transport], ["Codecs", d.codecs.map((c) => c.toUpperCase()).join(", ")]])),
             h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Asterisk")), facts([["Version", d.version], [tr`Läuft seit`, d.running ? span(d.uptime) : tr`Läuft nicht`]])),
-            h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Sicherheit`)), facts([[tr`Angemeldete Geräte`, String(d.security.sessions)]])), people && peoplePanel())));
+            h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`Sicherheit`)), facts([[tr`Angemeldete Geräte`, String(d.security.sessions)]])), people && peoplePanel(), dangerPanel())));
       body.querySelectorAll("td .lamp").forEach((l) => { l.style.display = "inline-block"; });
     }
   };
 
   // ---- Einrichtung: aktive Version, Entwurf, Versionen ----
   // Der Ablauf, der gerade bearbeitet wird. Bleibt beim Wechsel auf andere Seiten erhalten.
-  let editing = null, trial = null;
+  let editing = null, trial = null, wantSwitch = false;
   addEventListener("beforeunload", (e) => { if (editing && (JSON.stringify(editing.flow) !== editing.before || editing.cases.length)) e.preventDefault(); });
   // ZIP ohne Kompression, wie Kerberos sie schreibt: {Name: Inhalt}
   function unzip(buffer) {
@@ -659,7 +670,7 @@
     root.append(head(tr`Einrichtung`, h("a", { class: "btn", href: "/api/backup", download: "", title: tr`Einrichtung, Anruflisten und Ansagen` }, icon("download"), tr`Sicherung`),
       h("button", { type: "button", class: "btn", onclick: () => file.click() }, icon("upload"), tr`Einlesen`), create, file), body);
     body.append(empty(tr`Einrichtung wird geladen …`));
-    request("/api/config").then((d) => { if (!gone) { take(d); enter(); } }).catch((err) => { if (!gone) body.replaceChildren(empty(err.message)); });
+    request("/api/config").then((d) => { if (!gone) { take(d); enter(); if (wantSwitch && d.active) timeDialog(null, "manual"); wantSwitch = false; } }).catch((err) => { if (!gone) body.replaceChildren(empty(err.message)); });
     const take = (d) => { data = d; create.disabled = !d.active || now().flows.length >= 30; if (!gone) { redraw(editing ? editor : fill); if (editing) inspect(); } };
     async function send(action, values, message) { take(await request(`/api/config/${action}`, { stamp: data.draft?.stamp || "", ...values })); toast(message); }
     const saveDraft = (value, note, passwords = {}) => send("draft", { value, note, passwords }, tr`Entwurf gespeichert. Aktiv wird er erst mit Veröffentlichen.`);
@@ -785,10 +796,11 @@
     const CALLERS = { whitelist: "Whitelist", blacklist: "Blacklist", unbekannt: tr`Alle anderen` };
     const ruleName = (config, key) => key === "default" ? Object.keys(config.routes).length > 1 ? tr`Alle übrigen Nummern` : tr`Alle Nummern` : config.lines.find((l) => String(l.id) === key)?.name || tr`Anschluss ${key}`;
     const without = (config) => config.lines.filter((l) => !config.routes[l.id]);
-    function ruleDialog(key) {
+    function ruleDialog(key, hint) {
       const config = now(), rule = config.routes[key] || config.routes.default, names = config.flows.map((f) => [f.id, f.name]);
       const choose = (list, time) => h("select", { name: `${list} ${time}`, "aria-label": `${CALLERS[list]}, ${time ? config.times.find((t) => t.id === time).name : tr`Sonst`}` }, [...(time ? [["", tr`Wie sonst`]] : []), ...names].map(([id, text]) => h("option", { value: id, selected: id === (rule[list][time] || "") }, text)));
       dialog(key ? tr`Regel für: ${ruleName(config, key)}` : tr`Eigene Regel für eine Nummer`, [
+        hint && h("p", {}, hint),
         !key && h("label", {}, tr`Nummer`, h("select", { name: "line" }, without(config).map((l) => h("option", { value: l.id }, l.name || tr`Anschluss ${l.id}`)))),
         Object.entries(CALLERS).map(([list, text]) => h("fieldset", { class: "choices" }, h("legend", {}, text),
           config.times.map((t) => h("label", {}, t.name, choose(list, t.id))), h("label", {}, config.times.length ? tr`Sonst` : tr`Ablauf`, choose(list, "")))),
@@ -807,7 +819,7 @@
         h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, [tr`Anrufer`, ...config.times.map((t) => t.name), config.times.length ? tr`Sonst` : tr`Ablauf`].map((x) => h("th", { scope: "col" }, x)))),
           h("tbody", {}, Object.entries(CALLERS).map(([list, text]) => h("tr", {}, h("td", {}, text), config.times.map((t) => h("td", {}, config.routes[key][list][t.id] ? flow[config.routes[key][list][t.id]] : h("span", { class: "dim" }, tr`Wie sonst`))), h("td", {}, flow[config.routes[key][list][""]])))))))));
     }
-    function timeDialog(entry) {
+    function timeDialog(entry, preset = "week") {
       const days = entry?.days || [1, 2, 3, 4, 5, 6, 7], ranges = h("div", { class: "ranges" });
       const KINDS = { week: tr`Jede Woche`, dates: tr`An bestimmten Tagen`, manual: tr`Von Hand, mit einem Schalter` };
       const dayBox = (name, text, value) => h("input", { type: "date", name, required: true, min: "2000-01-01", max: "2099-12-31", "aria-label": text, value });
@@ -827,13 +839,13 @@
       };
       const boxes = Object.entries(parts).map(([kind, content]) => [kind, h("fieldset", { class: "kind-box" }, content)]);
       const choose = (kind) => { for (const [k, box] of boxes) { box.hidden = box.disabled = k !== kind; } }; // disabled: ausgeblendete Pflichtfelder hielten das Speichern auf
-      choose(entry?.kind || "week");
+      choose(entry?.kind || preset);
       dialog(entry ? tr`Zeit bearbeiten` : tr`Zeit hinzufügen`, [
         field("Name", { name: "name", required: true, maxlength: 60, placeholder: tr`Zum Beispiel Nacht`, value: entry?.name }),
-        h("label", {}, tr`Wann`, h("select", { name: "kind", onchange: (e) => choose(e.target.value) }, Object.entries(KINDS).map(([kind, text]) => h("option", { value: kind, selected: kind === (entry?.kind || "week") }, text)))),
+        h("label", {}, tr`Wann`, h("select", { name: "kind", onchange: (e) => choose(e.target.value) }, Object.entries(KINDS).map(([kind, text]) => h("option", { value: kind, selected: kind === (entry?.kind || preset) }, text)))),
         boxes.map(([, box]) => box),
         h("p", { class: "dim" }, tr`Bei Überschneidungen gilt die obere.`),
-      ], (form) => {
+      ], async (form) => {
         const kind = form.get("kind"), lasts = form.getAll("last");
         const value = { id: entry?.id || `z${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`, name: form.get("name").trim().replace(/\s+/g, " "), kind,
           ...(kind === "week" ? { days: form.getAll("day").map(Number), from: form.get("from").slice(0, 5), to: form.get("to").slice(0, 5) } : kind === "dates" ? { ranges: form.getAll("first").map((first, i) => [first, lasts[i]]).sort((a, b) => a[0] < b[0] ? -1 : 1) } : {}) };
@@ -842,7 +854,9 @@
         const rank = (t) => ["manual", "dates", "week"].indexOf(t.kind);
         if (entry && entry.kind === kind) config.times = config.times.map((t) => t.id === entry.id ? value : t);
         else { config.times = config.times.filter((t) => t.id !== value.id); const at = config.times.findIndex((t) => rank(t) > rank(value)); config.times.splice(at < 0 ? config.times.length : at, 0, value); }
-        return saveDraft(config, noteOr(entry ? tr`Zeit geändert` : tr`Zeit hinzugefügt`));
+        await saveDraft(config, noteOr(entry ? tr`Zeit geändert` : tr`Zeit hinzugefügt`));
+        // Ein Schalter bewirkt erst etwas, wenn ihm ein Ablauf zugeordnet ist
+        if (!entry && kind === "manual") setTimeout(() => { if (!gone) ruleDialog("default", tr`„${value.name}“ ist angelegt. Wähle jetzt, was gelten soll, solange er an ist, und veröffentliche danach.`); });
       }, { label: tr`Als Entwurf speichern` });
     }
     // ---- Ablauf-Editor ----
@@ -1087,10 +1101,12 @@
     }
     function mailDialog() {
       const { settings: m, password } = data.mail;
-      dialog(tr`E-Mail bei neuer Voicemail`, [
+      dialog(tr`E-Mail bei Nachrichten und Aufnahmen`, [
+        h("p", { class: "dim" }, tr`Bei jeder neuen Nachricht auf der Voicemail kommt eine E-Mail.`),
         h("label", { class: "check" }, h("input", { type: "checkbox", name: "on", checked: m.on || !m.host }), tr`E-Mail verschicken`),
         field(tr`An`, { name: "to", required: true, maxlength: 400, value: m.to.join(", "), placeholder: "du@example.org" }, tr`Mehrere Adressen mit Komma trennen.`),
-        h("label", { class: "check" }, h("input", { type: "checkbox", name: "attach", checked: m.attach }), tr`Nachricht als Tondatei anhängen`),
+        h("label", { class: "check" }, h("input", { type: "checkbox", name: "attach", checked: m.attach }), tr`Tondatei anhängen, bis etwa acht Minuten Länge`),
+        h("label", { class: "check" }, h("input", { type: "checkbox", name: "hotline", checked: m.hotline }), tr`Auch bei Aufnahmen aus der Hotline`),
         h("fieldset", { class: "choices" }, h("legend", {}, tr`Postfach, das verschickt`), field(tr`Postausgangsserver (SMTP)`, { name: "host", required: true, maxlength: 200, autocapitalize: "none", placeholder: "smtp.example.org", value: m.host }),
           h("label", {}, "Port", h("select", { name: "port" }, [[465, "465 (TLS)"], [587, "587 (STARTTLS)"]].map(([v, text]) => h("option", { value: v, selected: v === m.port }, text)))),
           field(tr`Absenderadresse`, { name: "from", type: "email", required: true, maxlength: 200, value: m.from }), field(tr`Benutzername`, { name: "user", required: true, maxlength: 200, autocapitalize: "none", value: m.user, placeholder: tr`Oft die Adresse` })),
@@ -1098,15 +1114,15 @@
         h("label", {}, "TOTP-Code", h("input", { name: "code", class: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9 ]{6,7}", maxlength: 7, required: true }))],
       async (form) => {
         const text = (k) => form.get(k).trim();
-        take(await request("/api/mail/save", { code: form.get("code"), password: form.get("password"), value: { on: form.has("on"), attach: form.has("attach"), host: text("host").toLowerCase(), port: Number(form.get("port")), user: text("user"), from: text("from"), to: text("to").split(/[,;\s]+/).filter(Boolean) } }));
+        take(await request("/api/mail/save", { code: form.get("code"), password: form.get("password"), value: { on: form.has("on"), attach: form.has("attach"), hotline: form.has("hotline"), host: text("host").toLowerCase(), port: Number(form.get("port")), user: text("user"), from: text("from"), to: text("to").split(/[,;\s]+/).filter(Boolean) } }));
         toast(tr`Gespeichert. Probier es mit einer Testnachricht aus.`);
       }).classList.add("wide");
     }
     function mailPanel() {
       const { settings: m, last } = data.mail;
       const test = h("button", { type: "button", class: "btn", "data-right": "publish", onclick: async () => { test.disabled = true; try { take(await request("/api/mail/test", {})); toast(tr`Testnachricht an ${m.to.join(", ")} verschickt`); } catch (err) { toast(err.message); test.disabled = false; } } }, tr`Testnachricht senden`);
-      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`E-Mail bei Voicemail`), h("span", { "data-right": "publish" }, iconButton("edit", tr`E-Mail einstellen`, mailDialog))), h("div", { class: "note-box" },
-        h("p", {}, m.on ? tr`Geht an ${m.to.join(", ")}${m.attach ? tr`, mit Tondatei` : ""}.` : tr`Ausgeschaltet.`),
+      return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`E-Mail bei Nachrichten und Aufnahmen`), h("span", { "data-right": "publish" }, iconButton("edit", tr`E-Mail einstellen`, mailDialog))), h("div", { class: "note-box" },
+        h("p", {}, m.on ? `${m.hotline ? tr`Voicemail und Hotline` : "Voicemail"}: ${tr`Geht an ${m.to.join(", ")}${m.attach ? tr`, mit Tondatei` : ""}.`}` : tr`Ausgeschaltet.`),
         last && h("p", { class: last.ok ? "dim" : "error" }, last.ok ? tr`Zuletzt verschickt: ${when(last.time * 1000)}` : `${when(last.time * 1000)}: ${last.error}`), m.host ? test : null));
     }
     // ---- Land und Aufbewahrung: gelten sofort, ohne Entwurf ----

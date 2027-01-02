@@ -40,7 +40,7 @@ AUDIT_EVENTS = {"login", "login-password", "login-totp", "login-locked", "logout
                 "lists-export", "recording-open", "recording-delete", "live-listen",
                 "config-draft", "config-discard", "config-publish", "config-export", "code",
                 "sound-add", "sound-edit", "sound-delete", "mail-save", "mail-test",
-                "system-save", "switch", "cleanup", "backup-export", "sound-restore",
+                "system-save", "switch", "cleanup", "clear-calls", "clear-recordings", "backup-export", "sound-restore",
                 "user-first", "user-invite", "user-join", "user-role", "user-remove"}
 AUDIT_FIELDS = {"event", "success", "client", "user", "session", "agent", "file", "call", "removed", "added", "version", "target"}
 CONFIG_LOCK, REGISTER_SECONDS = threading.Lock(), 20
@@ -221,6 +221,30 @@ def cleanup():
     return gone
 
 
+def clear(request):
+    """Leert Anrufverlauf oder Aufnahmen auf einmal. Liefert, wie viel es war, None solange jemand telefoniert."""
+    what = request["clear"]
+    if what not in ("calls", "recordings"):
+        raise ValueError("unbekannte Aktion")
+    # Ein laufender Anruf schreibt noch ins Protokoll und in seine Aufnahme
+    if not re.search(r"(?m)^0 active channels", run("core show channels count")):
+        return None
+    gone = 0
+    if what == "calls":
+        for path in (CALLS, EVENTS):
+            if os.path.exists(path):
+                with open(path, "r+", encoding="utf-8", errors="replace") as f:
+                    gone += sum(not line.startswith("telefon,") for line in f) if path == CALLS else 0
+                    f.truncate(0)
+        return gone
+    for folder in (os.path.join(RECORDINGS, "stimme"), RECORDINGS):
+        for entry in list(os.scandir(folder)) if os.path.isdir(folder) else ():
+            if re.search(r"\.wav(16)?$", entry.name, re.IGNORECASE) and entry.is_file(follow_symlinks=False):
+                os.unlink(entry.path)
+                gone += folder == RECORDINGS
+    return gone
+
+
 def tidy():
     """Jede Stunde aufraeumen, zuerst eine Stunde nach dem Start: Zeit, die Frist nach einem Update noch zu aendern."""
     while True:
@@ -262,7 +286,8 @@ def loaded(text, version):
     contexts = re.findall(r"(?m)^\[([\w-]+)\]$", text)
     for routine, app in (("nachricht", "Record"), ("aufzeichnen", "MixMonitor")):
         # Fehlt das Modul, legt Asterisk an dieser Stelle einfach auf
-        if f"Gosub({routine}," in text and app not in run(f"core show application {app}"):
+        about = run(f"core show application {app}") if f"Gosub({routine}," in text else app
+        if app not in about or "not registered" in about:  # den Namen nennt auch die Fehlermeldung
             print(f"web-agent: {app} fehlt in Asterisk, der Ablauf ginge nicht. Ist das Image neu gebaut?", file=sys.stderr, flush=True)
             return False
     shown = run("dialplan show")
@@ -343,7 +368,7 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             request = json.loads(self.rfile.readline(MAX_REQUEST))
             sprache.use(request.get("language"))
-            action = next(f for key, f in (("ask", ask), ("save", save), ("delete", delete), ("audit", audit), ("config", config), ("sound", sound), ("mail", mail), ("system", settings), ("switch", switch), ("users", users)) if key in request)
+            action = next(f for key, f in (("ask", ask), ("save", save), ("delete", delete), ("audit", audit), ("config", config), ("sound", sound), ("mail", mail), ("system", settings), ("switch", switch), ("clear", clear), ("users", users)) if key in request)
             answer = {"result": action(request)}
         except Exception as err:  # jede Stoerung wird gemeldet, der Helfer laeuft weiter
             print(f"web-agent: abgelehnt oder fehlgeschlagen: {type(err).__name__}: {err}", file=sys.stderr, flush=True)

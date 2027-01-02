@@ -288,11 +288,15 @@ Inviting somebody again resets password and second factor. Role changes and remo
 
 Calls, recordings and voicemail messages are deleted after 90 days. *Setup → Country and deletion period* changes this, from 7 days to never. Kerberos looks once an hour, for the first time one hour after the start, and notes in the security log how many were deleted.
 
-### E-mail on new voicemail
+To delete everything at once, use *Administration → Danger zone*. It clears the call log, or deletes all recordings together with all voicemail messages. Both need the role administrator and a fresh TOTP code, cannot be undone, and are not possible during a call.
 
-*Setup → E-mail for voicemail*: recipients, and a mailbox that sends the message (SMTP server, port 465 or 587, user name, password). Many providers require an app password for this. Try it with *Send test message*.
+### E-mail on new voicemail and hotline recordings
 
-The Asterisk container sends the e-mail, always encrypted. If that fails, it tries again for one day, the panel shows the reason. With *Attach the message as a sound file* the recording leaves your network and stays in the mailbox.
+*Setup → E-mail for messages and recordings*: recipients, and a mailbox that sends the message (SMTP server, port 465 or 587, user name, password). Many providers require an app password for this. Try it with *Send test message*.
+
+The Asterisk container sends the e-mail, always encrypted. If that fails, it tries again for one day, the panel shows the reason. *Attach the sound file* puts the recording into the e-mail, so it leaves your network and stays in the mailbox. Recordings longer than about eight minutes are too large for most mailboxes, the e-mail then only contains the link.
+
+*Also for recordings from the hotline* sends one e-mail per recorded call that only went through call flows without a ringing phone and without voicemail. Recordings of conversations are never sent.
 
 ### Lost password or authenticator
 
@@ -350,7 +354,7 @@ If two times overlap, the upper one counts. New switches go to the top, followed
 
 ### Switches
 
-Once published, a switch is on the overview. Turn it on for an hour, until midnight, until a point in time or until you turn it off. It applies from the next call on, even while somebody is on the phone, and needs neither publishing nor a TOTP code. Administrators and operators can use it. While one is on, every page says so, and the security log notes who changed it. A restart does not change a switch.
+*Create a switch* on the overview leads through it, as long as there is none. Once published, a switch is on the overview. Turn it on for an hour, until midnight, until a point in time or until you turn it off. It applies from the next call on, even while somebody is on the phone, and needs neither publishing nor a TOTP code. Administrators and operators can use it. While one is on, every page says so, and the security log notes who changed it. A restart does not change a switch.
 
 Use it like any other time: under *Who gets what*, or in the block *Switch* by time of day.
 
