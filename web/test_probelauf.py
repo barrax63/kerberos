@@ -131,6 +131,13 @@ class Hints(unittest.TestCase):
                              (1, [{"type": "menu", "sound": "menu", "seconds": 5, "tries": 2, "fallback": "1", "keys": {"1": [SAY, MAIL, RING]}, "none": [], "wrong": []}])):
             self.assertEqual(self.hinted(*steps), count, steps)
 
+    def test_conversation_by_mail(self):
+        record = lambda mail: {"type": "record", "mail": mail}
+        for count, steps in ((1, [SAY, record(True), RING]), (0, [SAY, record(False), RING]), (0, [RING, SAY, record(True)]), (0, [SAY, record(True), HANG]), (1, [SAY, record(True), {"type": "flow", "flow": "direkt"}]),
+                             (1, [SAY, record(True), MAIL, RING])):  # die Aufnahme endet an der Voicemail, es bleibt der andere Hinweis
+            self.assertEqual(self.hinted(*steps), count, steps)
+        self.assertEqual(anlage.hints(config(SAY, record(True), RING)), ["Test: Nach „Aufzeichnen“ klingelt ein Telefon. Auch das Gespräch wird dann per E-Mail verschickt."])
+
     def test_end_of_maximum_length(self):
         self.assertEqual(self.hinted(SAY, limit=60, end=[SAY, MAIL, RING]), 1)
 

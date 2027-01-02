@@ -71,7 +71,7 @@ class Check(unittest.TestCase):
         del steps[3]
         keys = steps[3]["keys"]
         keys["1"].insert(0, {"type": "say", "sounds": ["record-warning"]})
-        keys["2"].insert(0, {"type": "record"})
+        keys["2"].insert(0, {"type": "record", "mail": False})
         self.bad("Hinweis")
 
     def test_endless_needs_limit_and_sound(self):
@@ -347,7 +347,7 @@ class Render(unittest.TestCase):
         hotline = next(f for f in config["flows"] if f["id"] == "hotline")
         text = anlage.render_dialplan(config, 1)
         self.assertIn("Set(ENDZIEL=ende-hotline)", text)
-        for bad in ({"type": "play", "list": "lied", "amount": "endless", "count": 1}, {"type": "record"}, {"type": "back"}):  # endlos, schon aufgezeichnet, kein Menue
+        for bad in ({"type": "play", "list": "lied", "amount": "endless", "count": 1}, {"type": "record", "mail": False}, {"type": "back"}):  # endlos, schon aufgezeichnet, kein Menue
             hotline["end"] = [{"type": "say", "sounds": ["record-warning"]}, bad]
             self.assertTrue(anlage.problems(config), bad)
         hotline["end"] = [{"type": "ring", "phones": ["haustelefon"], "seconds": 20, "list": "", "busy": []}]

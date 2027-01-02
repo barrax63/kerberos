@@ -881,7 +881,7 @@
       voicemail: ["Voicemail", "mic", tr`Signalton, dann nimmt sie eine Nachricht auf`, () => ({ seconds: 180 })],
       pause: ["Pause", "clock", tr`Stille`, () => ({ seconds: 1 })],
       repeat: [tr`Wiederholen`, "repeat", tr`Spielt die Bausteine darin mehrmals`, () => ({ times: 3, steps: [{ type: "say", sounds: [firstSpeech()] }] })],
-      record: [tr`Aufzeichnen`, "mic", tr`Zeichnet den Anruf ab hier auf, nur nach einem Hinweis`, () => ({})],
+      record: [tr`Aufzeichnen`, "mic", tr`Zeichnet den Anruf ab hier auf, nur nach einem Hinweis`, () => ({ mail: false })],
       switch: [tr`Weiche`, "fork", tr`Verschiedene Wege nach Uhrzeit, Liste, Nummer oder Zufall`, () => ({ by: "random", ways: [{ when: 50, steps: [] }], else: [] })],
       flow: [tr`Anderer Ablauf`, "jump", tr`Weiter mit einem anderen Ablauf`, (c) => ({ flow: c.flows.find((f) => f.id !== editing.flow.id)?.id || "" })],
       hangup: [tr`Auflegen`, "hangup", tr`Beendet den Anruf an dieser Stelle`, () => ({})],
@@ -970,7 +970,7 @@
         ring: (s) => [h("fieldset", { class: "phones" }, h("legend", {}, config.phones.length > 1 ? tr`Telefone, klingeln zugleich` : tr`Telefon`), config.phones.map((p) => check(p.name, s.phones.includes(p.id), (v) => { s.phones = config.phones.map((q) => q.id).filter((id) => id === p.id ? v : s.phones.includes(id)); }))),
           number(tr`Höchstens (Sekunden)`, s, "seconds", 10, 600), select(tr`Der Anrufer hört`, [["", tr`Freizeichen`], ...LISTS], s, "list"), check(tr`Eigener Weg, wenn besetzt ist`, s.busy.length > 0, (v) => { s.busy = v ? [{ type: "say", sounds: [firstSpeech()] }] : []; })],
         pause: (s) => [number(tr`Sekunden`, s, "seconds", 0.1, 60, 0.1)], voicemail: (s) => [number(tr`Längste Nachricht (Sekunden)`, s, "seconds", 10, 600)],
-        record: () => [], back: () => [], hangup: () => [],
+        record: (s) => [check(tr`Aufnahme per E-Mail schicken`, s.mail, (v) => { s.mail = v; })], back: () => [], hangup: () => [],
         flow: (s) => [select(tr`Ablauf`, [...(config.flows.some((f) => f.id === s.flow) ? [] : [["", tr`Bitte wählen`]]), ...config.flows.filter((f) => f.id !== flow.id).map((f) => [f.id, f.name])], s, "flow")],
         switch: (s) => [h("label", {}, tr`Entscheidet nach`, h("select", { onchange: (e) => { s.by = e.target.value; s.ways = [{ when: s.by === "random" ? 50 : CHOICES[s.by][0]?.[0] || "", steps: s.ways[0]?.steps || [] }]; rebuild(); } }, [["time", tr`Uhrzeit`], ["list", tr`Liste des Anrufers`], ["line", tr`Angerufener Nummer`], ["random", tr`Zufall`]].map(([v, text]) => h("option", { value: v, selected: v === s.by }, text)))),
           s.by !== "random" && !CHOICES[s.by].length && h("p", { class: "dim" }, s.by === "time" ? tr`Es gibt noch keine Zeiten, leg sie unter Einrichtung an.` : tr`Es gibt noch keinen Anschluss.`)],
@@ -1102,11 +1102,10 @@
     function mailDialog() {
       const { settings: m, password } = data.mail;
       dialog(tr`E-Mail bei Nachrichten und Aufnahmen`, [
-        h("p", { class: "dim" }, tr`Bei jeder neuen Nachricht auf der Voicemail kommt eine E-Mail.`),
+        h("p", { class: "dim" }, tr`Bei jeder neuen Nachricht auf der Voicemail kommt eine E-Mail. Für Aufnahmen stellst du es im Ablauf ein, am Baustein „Aufzeichnen“.`),
         h("label", { class: "check" }, h("input", { type: "checkbox", name: "on", checked: m.on || !m.host }), tr`E-Mail verschicken`),
         field(tr`An`, { name: "to", required: true, maxlength: 400, value: m.to.join(", "), placeholder: "du@example.org" }, tr`Mehrere Adressen mit Komma trennen.`),
         h("label", { class: "check" }, h("input", { type: "checkbox", name: "attach", checked: m.attach }), tr`Tondatei anhängen, bis etwa acht Minuten Länge`),
-        h("label", { class: "check" }, h("input", { type: "checkbox", name: "hotline", checked: m.hotline }), tr`Auch bei Aufnahmen aus der Hotline`),
         h("fieldset", { class: "choices" }, h("legend", {}, tr`Postfach, das verschickt`), field(tr`Postausgangsserver (SMTP)`, { name: "host", required: true, maxlength: 200, autocapitalize: "none", placeholder: "smtp.example.org", value: m.host }),
           h("label", {}, "Port", h("select", { name: "port" }, [[465, "465 (TLS)"], [587, "587 (STARTTLS)"]].map(([v, text]) => h("option", { value: v, selected: v === m.port }, text)))),
           field(tr`Absenderadresse`, { name: "from", type: "email", required: true, maxlength: 200, value: m.from }), field(tr`Benutzername`, { name: "user", required: true, maxlength: 200, autocapitalize: "none", value: m.user, placeholder: tr`Oft die Adresse` })),
@@ -1114,7 +1113,7 @@
         h("label", {}, "TOTP-Code", h("input", { name: "code", class: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9 ]{6,7}", maxlength: 7, required: true }))],
       async (form) => {
         const text = (k) => form.get(k).trim();
-        take(await request("/api/mail/save", { code: form.get("code"), password: form.get("password"), value: { on: form.has("on"), attach: form.has("attach"), hotline: form.has("hotline"), host: text("host").toLowerCase(), port: Number(form.get("port")), user: text("user"), from: text("from"), to: text("to").split(/[,;\s]+/).filter(Boolean) } }));
+        take(await request("/api/mail/save", { code: form.get("code"), password: form.get("password"), value: { on: form.has("on"), attach: form.has("attach"), host: text("host").toLowerCase(), port: Number(form.get("port")), user: text("user"), from: text("from"), to: text("to").split(/[,;\s]+/).filter(Boolean) } }));
         toast(tr`Gespeichert. Probier es mit einer Testnachricht aus.`);
       }).classList.add("wide");
     }
@@ -1122,7 +1121,7 @@
       const { settings: m, last } = data.mail;
       const test = h("button", { type: "button", class: "btn", "data-right": "publish", onclick: async () => { test.disabled = true; try { take(await request("/api/mail/test", {})); toast(tr`Testnachricht an ${m.to.join(", ")} verschickt`); } catch (err) { toast(err.message); test.disabled = false; } } }, tr`Testnachricht senden`);
       return h("section", { class: "panel" }, h("header", {}, h("h2", {}, tr`E-Mail bei Nachrichten und Aufnahmen`), h("span", { "data-right": "publish" }, iconButton("edit", tr`E-Mail einstellen`, mailDialog))), h("div", { class: "note-box" },
-        h("p", {}, m.on ? `${m.hotline ? tr`Voicemail und Hotline` : "Voicemail"}: ${tr`Geht an ${m.to.join(", ")}${m.attach ? tr`, mit Tondatei` : ""}.`}` : tr`Ausgeschaltet.`),
+        h("p", {}, m.on ? tr`Geht an ${m.to.join(", ")}${m.attach ? tr`, mit Tondatei` : ""}.` : tr`Ausgeschaltet.`),
         last && h("p", { class: last.ok ? "dim" : "error" }, last.ok ? tr`Zuletzt verschickt: ${when(last.time * 1000)}` : `${when(last.time * 1000)}: ${last.error}`), m.host ? test : null));
     }
     // ---- Land und Aufbewahrung: gelten sofort, ohne Entwurf ----

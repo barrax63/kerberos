@@ -290,13 +290,13 @@ Calls, recordings and voicemail messages are deleted after 90 days. *Setup → C
 
 To delete everything at once, use *Administration → Danger zone*. It clears the call log, or deletes all recordings together with all voicemail messages. Both need the role administrator and a fresh TOTP code, cannot be undone, and are not possible during a call.
 
-### E-mail on new voicemail and hotline recordings
+### E-mail on new voicemail and recordings
 
 *Setup → E-mail for messages and recordings*: recipients, and a mailbox that sends the message (SMTP server, port 465 or 587, user name, password). Many providers require an app password for this. Try it with *Send test message*.
 
 The Asterisk container sends the e-mail, always encrypted. If that fails, it tries again for one day, the panel shows the reason. *Attach the sound file* puts the recording into the e-mail, so it leaves your network and stays in the mailbox. Recordings longer than about eight minutes are too large for most mailboxes, the e-mail then only contains the link.
 
-*Also for recordings from the hotline* sends one e-mail per recorded call that only went through call flows without a ringing phone and without voicemail. Recordings of conversations are never sent.
+Recordings are sent if you choose so in the call flow: the block *Record* has the option *Send the recording by e-mail*. If a phone rings after it, the conversation is sent as well, the editor points that out.
 
 ### Lost password or authenticator
 
@@ -374,7 +374,7 @@ In Kerberos under *Setup*. Every flow is a list of building blocks. *New call fl
 | Voicemail | tone, then records a message. Ends a running recording of the call |
 | Pause | silence |
 | Repeat | plays its blocks several times or until the maximum length |
-| Record | records the call from here on |
+| Record | records the call from here on, and sends the recording by e-mail if you like |
 
 Kerberos checks the flow while you edit it, for example that callers are told before they are recorded. Before a voicemail this notice must come after the last ringing. The maximum length of a flow does not end a conversation once somebody has picked up, and has its own blocks for what comes then.
 
